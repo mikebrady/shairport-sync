@@ -1,3 +1,8 @@
+Version 5.7-dev-127-g20ccd642
+==
+**Bug Fixes**
+* Limit some buffer allocations to 64k bytes.
+
 Version 5.7-dev-123-g81eb692e
 ==
 **Enhancements**
