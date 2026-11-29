@@ -184,7 +184,8 @@ pair_tlv_parse(const uint8_t *buffer, size_t length, pair_tlv_values_t *values) 
 
         // allocate memory to hold all pieces of chunked data and copy data there
         if (size != 0) {
-            data = malloc(size);
+            if (size <= PAIR_TLV_MAXIMUM_MEMORY_ALLOCATION)
+                data = malloc(size);
             if (!data)
                 return PAIR_TLV_ERROR_MEMORY;
 
