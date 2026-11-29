@@ -612,7 +612,9 @@ void *dacp_monitor_thread_code(__attribute__((unused)) void *na) {
       // scan_index++;
       // debug(1,"DACP Scan Result: %d.", result);
 
-      if ((result == 200) || (result == 400)) {
+      // 204 (No Content): a DACP server that takes commands but doesn't return
+      // the volume. It's there, as with 400, just not advanced.
+      if ((result == 200) || (result == 400) || (result == 204)) {
         bad_result_count = 0;
       } else {
         if (bad_result_count < config.scan_max_bad_response_count) // limit to some reasonable value
@@ -634,7 +636,7 @@ void *dacp_monitor_thread_code(__attribute__((unused)) void *na) {
         dacp_server_status_now = 1;
         if (result == 200)
           advanced_dacp_server_status_now = 1;
-        else if (result == 400)
+        else if ((result == 400) || (result == 204))
           advanced_dacp_server_status_now = 0;
       } else if (bad_result_count ==
                  config.scan_max_bad_response_count) { // if a sequence of bad return codes occurs,
