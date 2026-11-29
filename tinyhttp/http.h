@@ -31,6 +31,8 @@
 extern "C" {
 #endif
 
+#define TINYHTTP_MAXIMUM_BUFFER_LENGTH 65536
+
 /**
  * Callbacks for handling response data.
  *  realloc_scratch - reallocate memory, cannot fail. There will only
