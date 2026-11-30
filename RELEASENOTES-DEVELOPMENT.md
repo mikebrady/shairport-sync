@@ -1,3 +1,19 @@
+Version 5.7-dev-132-gc377d33e
+==
+**Enhancment**
+* Enable D-Bus and MPRIS interfaces for [Roon](https://roon.app).
+
+  Roon's DACP server answers `getproperty?properties=dmcp.volume` with `204` ("No Content") rather than the `200` returned by Apple servers. The enhancement accepts `204` the same as `200`, signifying that the DACP server is available.
+
+  With this change, the D-Bus and MPRIS facilities are enabled for Roon, `Available` becomes true in the D-Bus interface and `Next`, `Previous` (D-Bus and MPRIS), `Pause` and `Play` work.
+
+  Thanks to [Harry ten Berge](https://github.com/spockfish) for the [PR](https://github.com/mikebrady/shairport-sync/pull/2351).
+
+  (Another enhancement is coming soon to further improve Roon compatibility.)
+
+**Experimental Change**
+* Stop setting the `DeviceWasSetupForHKAccessControl` status flag when a Shairport Sync speaker is added to Apple Home. It is not set when the speaker is restarted and this may be causing problems.
+  
 Version 5.7-dev-127-g20ccd642
 ==
 **Bug Fixes**
