@@ -2102,7 +2102,7 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
         conn->ap2_client_name, req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "POST /configure req:", req);
 
-  int existingEnable_HK_Access_Control = config.enable_HK_Access_Control;
+  // int existingEnable_HK_Access_Control = config.enable_HK_Access_Control;
 
   plist_t response_plist = plist_new_dict();
 
@@ -2142,15 +2142,16 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
     debug(1, "no plist in POST /configure request");
   }
 
-  if (config.enable_HK_Access_Control != 0) {
-    config.airplay_statusflags |= (1 << 10); // DeviceWasSetupForHKAccessControl
-  } else {
-    config.airplay_statusflags &= (0xffffffff - (1 << 10));
-  }
 
-  if (config.enable_HK_Access_Control != existingEnable_HK_Access_Control) {
-    mdns_update_service_records(principal_conn);
-  }
+  // if (config.enable_HK_Access_Control != 0) {
+  //   config.airplay_statusflags |= (1 << 10); // DeviceWasSetupForHKAccessControl
+  // } else {
+  //   config.airplay_statusflags &= (0xffffffff - (1 << 10));
+  // }
+
+  // if (config.enable_HK_Access_Control != existingEnable_HK_Access_Control) {
+  //   mdns_update_service_records(principal_conn);
+  // }
   plist_to_bin(response_plist, &resp->content, &resp->contentlength);
   plist_free(response_plist);
 
