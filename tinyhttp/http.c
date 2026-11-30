@@ -153,7 +153,7 @@ int http_data(struct http_roundtripper* rt, const char* data, int size, int* rea
 
         case http_roundtripper_chunk_header:
             if (!http_parse_chunked(&rt->parsestate, &rt->contentlength, *data)) {
-                if ((rt->contentlength == -1) || (rt->contentlength > TINYHTTP_MAXIMUM_BUFFER_LENGTH))
+                if ((rt->contentlength < 0) || (rt->contentlength > TINYHTTP_MAXIMUM_BUFFER_LENGTH))
                     rt->state = http_roundtripper_error;
                 else if (rt->contentlength == 0)
                     rt->state = http_roundtripper_close;

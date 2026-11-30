@@ -197,7 +197,7 @@ static void send_data_event(rtsp_conn_info *conn, int stream_id, const uint8_t *
         conn->connection_number, mrp_peer_name(conn), length, stream_id, r);
   plist_free(top);
   if (r < 0 && conn->stop == 0) {
-    debug(2,
+    debug(1,
           "Connection %d (\"%s\"): MRP: the controller did not accept the message, so this "
           "connection is being closed.",
           conn->connection_number, mrp_peer_name(conn));
@@ -515,7 +515,7 @@ static void pt_close_all(void) {
   for (int i = 0; i < MRP_PT_MAX; i++)
     if (pt_map[i].conn != NULL) {
       rtsp_conn_info *c = pt_map[i].conn;
-      debug(2, "Connection %d (\"%s\"): MRP: closing this relay connection (stream %d).",
+      debug(1, "Connection %d (\"%s\"): MRP: closing this relay connection (stream %d).",
             c->connection_number, mrp_peer_name(c), pt_map[i].controller_stream);
       if (c->stop == 0)
         close_connection(c);
