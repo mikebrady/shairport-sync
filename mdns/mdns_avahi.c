@@ -49,6 +49,7 @@
 #include "dacp.h"
 #endif
 #include <string.h>
+#include <strings.h>
 
 #include <avahi-client/client.h>
 #include <avahi-client/publish.h>
@@ -89,6 +90,19 @@ dacp_browser_struct private_dbs;
 static AvahiClient *client = NULL;
 static AvahiThreadedPoll *tpoll = NULL;
 
+// The DACP ID in the sender's DACP-ID header and the one in its "iTunes_Ctrl_<id>"
+// service name are the same number: compare them without leading zeroes on
+// either side. Stripping them from the service name only never matched an ID
+// that starts with 0 (e.g. "010D7A633529415F"): its DACP port was never found,
+// so remote control was unavailable for that session.
+static int dacp_ids_match(const char *a, const char *b) {
+  while (*a == '0')
+    a++;
+  while (*b == '0')
+    b++;
+  return strcasecmp(a, b) == 0;
+}
+
 static void resolve_callback(AvahiServiceResolver *r, AVAHI_GCC_UNUSED AvahiIfIndex interface,
                              AVAHI_GCC_UNUSED AvahiProtocol protocol, AvahiResolverEvent event,
                              const char *name, const char *type, const char *domain,
@@ -119,12 +133,11 @@ static void resolve_callback(AvahiServiceResolver *r, AVAHI_GCC_UNUSED AvahiIfIn
       const char *dacpid = strstr(name, "iTunes_Ctrl_");
       if (dacpid) {
         dacpid += strlen("iTunes_Ctrl_");
-        while (*dacpid == '0')
-          dacpid++; // skip any leading zeroes
-        if (strcmp(dacpid, dbs->dacp_id) == 0) {
+        if (dacp_ids_match(dacpid, dbs->dacp_id)) {
           debug(4, "resolve_callback: client dacp_id \"%s\" dacp port: %u.", dbs->dacp_id, lport);
 #ifdef CONFIG_DACP_CLIENT
-          dacp_monitor_port_update_callback(dacpid, lport);
+          // the ID as the sender sent it, which is what the DACP monitor compares with
+          dacp_monitor_port_update_callback(dbs->dacp_id, lport);
 #endif
 #ifdef CONFIG_METADATA
           char port_in_chars[16];
@@ -173,9 +186,7 @@ static void browse_callback(AvahiServiceBrowser *b, AvahiIfIndex interface, Avah
     const char *dacpid = strstr(name, "iTunes_Ctrl_");
     if (dacpid) {
       dacpid += strlen("iTunes_Ctrl_");
-      while (*dacpid == '0')
-        dacpid++; // skip any leading zeroes
-      if ((dbs->dacp_id) && (strcmp(dacpid, dbs->dacp_id) == 0)) {
+      if ((dbs->dacp_id) && (dacp_ids_match(dacpid, dbs->dacp_id))) {
 #ifdef CONFIG_DACP_CLIENT
         dacp_monitor_port_update_callback(dbs->dacp_id, 0); // say the port is withdrawn
 #endif
