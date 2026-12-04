@@ -467,6 +467,7 @@ typedef struct {
   pthread_t *rtp_event_thread;
   pthread_t *rtp_data_thread;
   pthread_t rtp_ap2_control_thread;
+  int rtp_ap2_control_thread_started;
   pthread_t rtp_realtime_audio_thread;
   pthread_t rtp_buffered_audio_thread;
   pthread_mutex_t event_sender_mutex;

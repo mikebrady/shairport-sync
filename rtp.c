@@ -1618,6 +1618,15 @@ void rtp_ap2_control_handler_cleanup_handler(void *arg) {
          // recreated (needed for resend requests in the realtime mode)
 }
 
+void rtp_ap2_control_receiver_stop(rtsp_conn_info *conn) {
+  if (conn->rtp_ap2_control_thread_started != 0) {
+    debug(2, "Connection %d: Delete AirPlay 2 Control thread", conn->connection_number);
+    pthread_cancel(conn->rtp_ap2_control_thread);
+    pthread_join(conn->rtp_ap2_control_thread, NULL);
+    conn->rtp_ap2_control_thread_started = 0;
+  }
+}
+
 int32_t decipher_player_put_packet(uint8_t *ciphered_audio_alt, ssize_t nread,
                                    rtsp_conn_info *conn) {
 

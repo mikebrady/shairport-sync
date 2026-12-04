@@ -2987,6 +2987,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     
           named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
                                (void *)conn, "ap2_cn_%d", conn->connection_number);
+          conn->rtp_ap2_control_thread_started = 1;
     
           // get the DACP-ID and Active Remote for remote control stuff
     
@@ -4261,6 +4262,9 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     }
 
 #ifdef CONFIG_AIRPLAY_2
+    pthread_mutex_lock(&conn->player_create_delete_mutex);
+    rtp_ap2_control_receiver_stop(conn);
+    pthread_mutex_unlock(&conn->player_create_delete_mutex);
 #ifdef CONFIG_MRP_RELAY
     mrp_relay_cleanup(conn);
 #endif
