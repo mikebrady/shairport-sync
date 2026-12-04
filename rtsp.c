@@ -3624,10 +3624,11 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
 #endif
   if (get_play_status != play_lock_aquisition_failed) {
 
-    // in Classic AirPlay this is play_lock_already_acquired if the player was idle when the
-    // connection was accepted, or play_lock_acquired_by_breaking_in if this session is interrupting
-    // another one. if this new session did not break in, then it's okay to reset the next UDP ports
-    // to the start of the range
+    // in Classic AirPlay, if session interruption is not allowed, the play lock was taken when the
+    // connection was accepted, so this is play_lock_already_acquired. If it is allowed, the play
+    // lock is acquired here -- by breaking in if another session is in progress. if this new
+    // session did not break in, then it's okay to reset the next UDP ports to the start of the
+    // range
     if (get_play_status ==
         play_lock_acquired_without_breaking_in) { // if it's safe to re-use original UDP ports
       resetFreeUDPPort();
@@ -4890,14 +4891,15 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         }
 
 #ifndef CONFIG_AIRPLAY_2
-        // in Classic AirPlay, grab the principal conn here only if nobody has it. If a session is
-        // in progress (and, by getting here, we know that interruptions are allowed), don't break
-        // in yet: a connection that never sends an ANNOUNCE -- e.g. a sender just checking that
-        // the port is open -- must not terminate it. A real new session breaks in when its
-        // ANNOUNCE is handled.
-        if (get_play_lock(conn, 0) == play_lock_acquired_without_breaking_in) {
-          // now, if this new session did not break in, then it's okay to reset the next UDP ports
-          // to the start of the range
+        // in Classic AirPlay, if session interruption is not allowed, then (by getting here) we
+        // know that nobody has the principal conn, so grab it now: any other connection will be
+        // refused straight away. If session interruption is allowed, don't take it here at all:
+        // it is acquired -- by breaking in if necessary -- when an ANNOUNCE is handled. That way,
+        // a connection that never sends an ANNOUNCE -- e.g. a sender just checking that the port
+        // is open -- can neither terminate a session nor hold the player.
+        if ((config.allow_session_interruption == 0) &&
+            (get_play_lock(conn, 0) == play_lock_acquired_without_breaking_in)) {
+          // it's okay to reset the next UDP ports to the start of the range
           resetFreeUDPPort();
         }
 #endif
