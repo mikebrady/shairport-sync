@@ -97,7 +97,7 @@ if systemctl --user is-enabled "$APP_NAME" >/dev/null 2>&1; then
 fi
 
 # Check if the application is already running
-if pgrep -f "$APP_NAME" >/dev/null 2>&1; then
+if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
     echo "[FAIL] $APP_DISPLAY_NAME is already running." >&2
     echo "  [ADVICE] Please stop $APP_NAME before proceeding." >&2
     exit 1
