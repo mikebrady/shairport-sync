@@ -1,3 +1,10 @@
+Version 5.7-dev-146-ge09c644e
+==
+**Bug Fix**
+* Fix a Classic AirPlay bug whereby with `allow_session_interruption = "yes"`, a session in progress is terminated as soon as *any* new TCP connection is accepted on the RTSP port, even if that connection never tries to start its own session -- for example, if the connection is merely a liveness check.
+
+  The fix is to defer stopping the present session until an `ANNOUNCE` message is received from the new connection. Thanks to [Aldo Curinga](https://github.com/fuzzybear62) for their careful analysis of the problem and for their [PR](https://github.com/mikebrady/shairport-sync/pull/2354/) to fix the bug.
+
 Version 5.7-dev-141-ga506c9d4
 ==
 **Bug Fix**
