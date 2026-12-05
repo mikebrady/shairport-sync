@@ -3502,9 +3502,7 @@ void player_thread_cleanup_handler(void *arg) {
       die("Unrecognised Stream Type");
     }
 
-    debug(2, "Connection %d: Delete AirPlay 2 Control thread", conn->connection_number);
-    pthread_cancel(conn->rtp_ap2_control_thread);
-    pthread_join(conn->rtp_ap2_control_thread, NULL);
+    rtp_ap2_control_receiver_stop(conn);
   } else {
     debug(2, "Cancelling AP1-compatible timing, control and audio threads...");
 #else

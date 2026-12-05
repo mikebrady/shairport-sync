@@ -212,6 +212,14 @@ typedef enum {
   ast_apple_lossless,
 } audio_stream_type;
 
+typedef enum {
+  connection_setup_not_done, // must be zero
+  connection_phase_one_setup_done,
+  connection_phase_two_setup_done,
+  connection_classic_setup_done
+} connection_setup_state;
+
+
 typedef struct {
   int encrypted;
   uint8_t aesiv[16], aeskey[16];
@@ -274,6 +282,7 @@ typedef struct {
 
 typedef struct {
   int connection_number;           // for debug ID purposes, nothing else...
+  connection_setup_state connection_state;
   int is_playing;                  // set true by player_play, set false by player_stop
   uint64_t total_frames_sent_to_play;
   uint64_t frames_played; // allowing for any delay
@@ -458,6 +467,7 @@ typedef struct {
   pthread_t *rtp_event_thread;
   pthread_t *rtp_data_thread;
   pthread_t rtp_ap2_control_thread;
+  int rtp_ap2_control_thread_started;
   pthread_t rtp_realtime_audio_thread;
   pthread_t rtp_buffered_audio_thread;
   pthread_mutex_t event_sender_mutex;
