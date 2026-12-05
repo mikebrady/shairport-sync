@@ -1,3 +1,11 @@
+Version 5.7-dev-141-ga506c9d4
+==
+**Bug Fix**
+* Fix an uninitialised variable in the `GET/info` handler.
+
+**Enhancment**
+* Improve checking of connection sequences.
+
 Version 5.7-dev-136-g4db1e217
 ==
 **Enhancement**
