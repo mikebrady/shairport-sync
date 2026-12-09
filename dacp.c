@@ -94,24 +94,28 @@ void *response_realloc(__attribute__((unused)) void *opaque, void *ptr, int size
 }
 
 void response_body(void *opaque, const char *data, int size) {
-  struct HttpResponse *response = (struct HttpResponse *)opaque;
-
-  ssize_t space_available = response->malloced_size - response->size;
-  if (space_available < size) {
-    // debug(1,"Getting more space for the response -- need %d bytes but only %ld bytes left.\n",
-    // size,
-    //       size - space_available);
-    ssize_t size_requested = size - space_available + response->malloced_size + 16384;
-    void *t = realloc(response->body, size_requested);
-    response->malloced_size = size_requested;
-    if (t)
-      response->body = t;
-    else {
-      die("dacp: can't allocate any more space for parser.");
+  if (size >= 0) {
+    size_t sized_size = size; // what can I tell ya...
+    struct HttpResponse *response = (struct HttpResponse *)opaque;
+    
+    size_t space_available = response->malloced_size - response->size;
+    if (space_available < sized_size) {
+      // debug(1,"Getting more space for the response -- need %d bytes but only %ld bytes left.\n",
+      // size, size - space_available);
+      size_t size_requested = sized_size - space_available + response->malloced_size + 16384; // must be positive
+      void *t = realloc(response->body, size_requested);
+      response->malloced_size = size_requested;
+      if (t)
+        response->body = t;
+      else {
+        die("dacp: can't allocate any more space for parser -- %zu bytes requested.", size_requested);
+      }
     }
+    memcpy(response->body + response->size, data, sized_size);
+    response->size += sized_size;
+  } else {
+    die("dacp: response body -- negative value for \"size\" %d.", size);
   }
-  memcpy(response->body + response->size, data, size);
-  response->size += size;
 }
 
 static void
@@ -608,7 +612,9 @@ void *dacp_monitor_thread_code(__attribute__((unused)) void *na) {
       // scan_index++;
       // debug(1,"DACP Scan Result: %d.", result);
 
-      if ((result == 200) || (result == 400)) {
+      // 204 (No Content): a DACP server that takes commands but doesn't return
+      // the volume. It's there, as with 400, just not advanced.
+      if ((result == 200) || (result == 400) || (result == 204)) {
         bad_result_count = 0;
       } else {
         if (bad_result_count < config.scan_max_bad_response_count) // limit to some reasonable value
@@ -630,7 +636,7 @@ void *dacp_monitor_thread_code(__attribute__((unused)) void *na) {
         dacp_server_status_now = 1;
         if (result == 200)
           advanced_dacp_server_status_now = 1;
-        else if (result == 400)
+        else if ((result == 400) || (result == 204))
           advanced_dacp_server_status_now = 0;
       } else if (bad_result_count ==
                  config.scan_max_bad_response_count) { // if a sequence of bad return codes occurs,

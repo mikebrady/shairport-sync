@@ -223,7 +223,7 @@ When you are finished running Shairport Sync, use Control-C it to stop it.
 
 ## 5. Enable and Start Service
 ### Linux
-If your system uses either PipeWire or PulseAudio as sound servers (most "desktop" Linuxes use one or the other), Shairport Sync must be started as a user service. This is because the PipeWire or PulseAudio services – needed by Shairport Sync – are user services themselves, and they must be running before Shairport Sync starts. That implies that Shairport Sync must be started as a user service.
+If your system uses either PipeWire or PulseAudio as sound servers (most "desktop" Linuxes use one or the other), Shairport Sync must be started as a user service. This is because the PipeWire or PulseAudio services – needed by Shairport Sync – are user services themselves, and they must be running before Shairport Sync starts. That implies that Shairport Sync must be started as a user service and should not be installed as a system service.
 
 #### Checking for PipeWire or PulseAudio
 If PipeWire is installed and running, the following command should return status information, as follows:

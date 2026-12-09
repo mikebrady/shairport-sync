@@ -3,9 +3,11 @@
 
 #include <stdint.h>
 
+#define PAIR_TLV_MAXIMUM_MEMORY_ALLOCATION 65536
 #define PAIR_TLV_ERROR_NONE 0
 #define PAIR_TLV_ERROR_MEMORY -1
 #define PAIR_TLV_ERROR_INSUFFICIENT_SIZE -2
+
 
 typedef enum {
   TLVType_Method = 0,        // (integer) Method to use for pairing. See PairMethod

@@ -76,7 +76,7 @@
 #include <polarssl/md5.h>
 #endif
 
-#include "bonjour_strings.h"
+#include "mdns/mdns_services.h"
 #include "common.h"
 #include "player.h"
 #include "rtp.h"
@@ -100,6 +100,9 @@
 #ifdef CONFIG_AIRPLAY_2
 #include "ap2_buffered_audio_processor.h"
 #include "ap2_event_receiver.h"
+#ifdef CONFIG_MRP_RELAY
+#include "mrp/mrp_relay.h"
+#endif
 #ifdef CONFIG_METADATA_HUB
 #include "metadata/metadata_hub_handle_command_plist.h"
 #endif
@@ -289,7 +292,7 @@ int terminate_conn(int connection_number) {
 // the principal_conn variable may be NULL
 
 // the principal_conn is set by an ANNOUNCE message (Classic AirPlay) or
-// by the initial SETUP (of a connection, not of a play session) message (AirPlay 2) and cleared
+// by the initial SETUP message (AirPlay 2) and cleared
 // when a session is terminated (AirPlay 2)
 
 // In AirPlay 2, only one PTP connection can be live at any time, and it is the principal_conn.
@@ -299,8 +302,21 @@ int terminate_conn(int connection_number) {
 
 // If a conn has play lock, kill the connection completely.
 
+#ifdef CONFIG_MRP_RELAY
+// Clear the Relay flag (bit 11). Returns 1 if it was set, i.e. if relay connections should now
+// be closed. (Call mrp_relay_close_all() after releasing principal_conn_lock.)
+static int clear_relay_flag(void) {
+  int was_set = ((config.airplay_statusflags >> 11) & 1) != 0;
+  config.airplay_statusflags &= (0xffffffff - (1 << 11)); // DeviceSupportsRelay
+  return was_set;
+}
+#endif
+
 // used by D-Bus and MPRIS
 void stop_play() {
+#ifdef CONFIG_MRP_RELAY
+  int close_relays = 0;
+#endif
   pthread_rwlock_wrlock(&principal_conn_lock);
   if (principal_conn != NULL) {
     debug(1, "Connection %d: stop and close this connection.", principal_conn->connection_number);
@@ -312,15 +328,25 @@ void stop_play() {
     }
 #endif
     config.airplay_statusflags &= (0xffffffff - (1 << 17)); // ReceiverSessionIsActive
-    build_bonjour_strings(principal_conn);
-    mdns_update(txt_records, secondary_txt_records);
+#ifdef CONFIG_MRP_RELAY
+    close_relays = clear_relay_flag();
+#endif
+    mdns_update_service_records(principal_conn);
+    
     principal_conn = NULL; // let it go
     debug(1, "Connection successfully closed.");
   }
   pthread_rwlock_unlock(&principal_conn_lock);
+#ifdef CONFIG_MRP_RELAY
+  if (close_relays)
+    mrp_relay_close_all();
+#endif
 }
 
 void release_play_lock(rtsp_conn_info *conn) {
+#ifdef CONFIG_MRP_RELAY
+  int close_relays = 0;
+#endif
   // no need thread cancellation points in here
   pthread_rwlock_wrlock(&principal_conn_lock);
   if ((principal_conn == conn) || (conn == NULL)) { // if we have the player
@@ -332,14 +358,21 @@ void release_play_lock(rtsp_conn_info *conn) {
       }
 #endif
       config.airplay_statusflags &= (0xffffffff - (1 << 17)); // ReceiverSessionIsActive
-      build_bonjour_strings(principal_conn);
-      mdns_update(txt_records, secondary_txt_records);
+#ifdef CONFIG_MRP_RELAY
+      close_relays = clear_relay_flag();
+#endif
+      mdns_update_service_records(principal_conn);
+      
       debug(4, "Connection %d: (%s) has released play lock.", conn->connection_number,
             get_category_string(conn->airplay_stream_category));
     }
     principal_conn = NULL; // let it go
   }
   pthread_rwlock_unlock(&principal_conn_lock);
+#ifdef CONFIG_MRP_RELAY
+  if (close_relays)
+    mrp_relay_close_all();
+#endif
 }
 
 // stop the current principal_conn from playing if necessary and make conn the principal_conn.
@@ -356,6 +389,9 @@ typedef enum {
 
 play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) {
   play_lock_r response = play_lock_aquisition_failed;
+#ifdef CONFIG_MRP_RELAY
+  int close_relays = 0;
+#endif
   if (conn != NULL) {
     debug(2, "Connection %d: (%s) get_play_lock with allow_session_interruption of %d.",
           conn->connection_number, get_category_string(conn->airplay_stream_category),
@@ -381,9 +417,16 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
     } else if (principal_conn == NULL) {
       // no other connection already has play lock
       principal_conn = conn;
-      config.airplay_statusflags |= (1 << 17); // ReceiverSessionIsActive
-      build_bonjour_strings(conn);
-      mdns_update(txt_records, secondary_txt_records);
+      // config.airplay_statusflags |= (1 << 17); // ReceiverSessionIsActive
+#ifdef CONFIG_MRP_RELAY
+      // Relay flag: advertised only if the sender said it supports relays
+      if (conn->sender_supports_relay)
+        config.airplay_statusflags |= (1 << 11); // DeviceSupportsRelay
+      else
+        close_relays = clear_relay_flag();
+#endif
+      mdns_update_service_records(conn);
+      
       response = play_lock_acquired_without_breaking_in;
     } else if (allow_session_interruption != 0) { // principal conn is not NULL,
       debug(4, "Connection %d: (%s) about to be terminated.", principal_conn->connection_number,
@@ -394,27 +437,20 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
             conn->connection_number, get_category_string(conn->airplay_stream_category),
             previous_principal_conn->connection_number);
       terminate_conn(previous_principal_conn->connection_number);
-      /*
-      if (principal_conn == NULL) {
-#ifdef CONFIG_AIRPLAY_2
-        if (conn->airplay_gid) {
-          free(conn->airplay_gid);
-          conn->airplay_gid = NULL; // stop using the client's GID as our GID.
-        }
+      // config.airplay_statusflags |= (1 << 17); // ReceiverSessionIsActive
+#ifdef CONFIG_MRP_RELAY
+      // Relay flag: advertised only if the sender said it supports relays
+      if (conn->sender_supports_relay)
+        config.airplay_statusflags |= (1 << 11); // DeviceSupportsRelay
+      else
+        close_relays = clear_relay_flag();
+      // The controllers' sessions belong to the source that has just been terminated, and the new
+      // source knows nothing about them, so close the controllers' connections. They will set up
+      // new sessions with the new source.
+      close_relays = 1;
 #endif
-        config.airplay_statusflags &= (0xffffffff - (1 << 17)); // ReceiverSessionIsActive
-        build_bonjour_strings(conn);
-        mdns_update(txt_records, secondary_txt_records);
-
-        response = play_lock_released;
-      } else {
-      */
-      if (1) {
-        config.airplay_statusflags |= (1 << 17); // ReceiverSessionIsActive
-        build_bonjour_strings(conn);
-        mdns_update(txt_records, secondary_txt_records);
-        response = play_lock_acquired_by_breaking_in;
-      }
+      mdns_update_service_records(conn);
+      response = play_lock_acquired_by_breaking_in;
     }
     //    if ((principal_conn != NULL) && (response != play_lock_already_acquired))
     if (response != play_lock_already_acquired) {
@@ -422,6 +458,10 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
             get_category_string(conn->airplay_stream_category));
     }
     pthread_cleanup_pop(1); // release the principal_conn lock
+#ifdef CONFIG_MRP_RELAY
+    if (close_relays)
+      mrp_relay_close_all();
+#endif
   } else {
     debug(1, "Connection %d: (%s) get_play_lock must have a non-NULL conn.",
           conn->connection_number, get_category_string(conn->airplay_stream_category));
@@ -455,9 +495,17 @@ static char *nextline(char *in, int inbuf) {
 
 #ifdef CONFIG_AIRPLAY_2
 static void buf_add(sized_buffer *buf, uint8_t *in, size_t in_len) {
+  if (in_len == 0) // nothing to add; also covers in == NULL at end-of-file
+    return;
   if (buf->length + in_len > buf->size) {
-    buf->size = buf->length + in_len + 2048; // Extra headroom to avoid future memcpy's
-    buf->data = realloc(buf->data, buf->size);
+    size_t new_size = buf->length + in_len + 2048; // Extra headroom to avoid future memcpy's
+    uint8_t *new_data = realloc(buf->data, new_size);
+    if (new_data == NULL) {
+      debug(1, "buf_add: can't grow a buffer to %zu bytes.", new_size);
+      return; // data is dropped, but not a crash or a leak
+    }
+    buf->data = new_data;
+    buf->size = new_size;
   }
   memcpy(buf->data + buf->length, in, in_len);
   buf->length += in_len;
@@ -480,11 +528,28 @@ static size_t buf_remove(sized_buffer *buf, uint8_t *out, size_t out_len) {
   return bytes;
 }
 
-ssize_t read_encrypted(int fd, pair_cipher_bundle *ctx, void *buf, size_t count) {
+// A short description of a connection and of the channel being read, for messages:
+// e.g. Connection 7 (PTP, "Counter", Control Stream)
+static void read_encrypted_describe(rtsp_conn_info *conn, pair_cipher_bundle *ctx, char *out,
+                                    size_t out_len) {
+  snprintf(out, out_len, "Connection %d (%s, \"%s\", %s)", conn->connection_number,
+           get_category_string(conn->airplay_stream_category),
+           conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
+           ctx->description != NULL ? ctx->description : "?");
+}
+
+ssize_t read_encrypted(rtsp_conn_info *conn, int fd, pair_cipher_bundle *ctx, void *buf,
+                       size_t count) {
   ssize_t response = 0;
+  char who[256];
+  read_encrypted_describe(conn, ctx, who, sizeof(who));
   // If there is leftover decoded content from the last pass just return that
   if (ctx->plaintext_read_buffer.length > 0) {
     response = buf_remove(&ctx->plaintext_read_buffer, buf, count);
+    if (response == 0) {
+      debug(1, "%s: read_encrypted: return zero bytes from buffer of length: %zu.", who,
+            ctx->plaintext_read_buffer.length);
+    }
   } else {
 
     // Otherwise read stuff in...
@@ -494,13 +559,17 @@ ssize_t read_encrypted(int fd, pair_cipher_bundle *ctx, void *buf, size_t count)
     size_t plain_len = 0;
     do {
       response = read(fd, in, sizeof(in));
+      if (response == 0) {
+        debug(1, "%s: read_encrypted: read() returns zero bytes -- connection is closed.", who);
+      }
       if (response > 0) {
         buf_add(&ctx->encrypted_read_buffer, in, response);
         ssize_t consumed = pair_decrypt(&plain, &plain_len, ctx->encrypted_read_buffer.data,
                                         ctx->encrypted_read_buffer.length, ctx->cipher_ctx);
         if (consumed < 0) {
-          debug(1, "read_encrypted: abnormal exit from pair_decrypt: %zd.", consumed);
+          debug(1, "%s: read_encrypted: abnormal exit from pair_decrypt: %zd.", who, consumed);
           response = -1;
+          errno = EBADMSG; // so the caller doesn't report a stale errno
         } else {
           buf_drain(&ctx->encrypted_read_buffer, consumed);
         }
@@ -510,10 +579,13 @@ ssize_t read_encrypted(int fd, pair_cipher_bundle *ctx, void *buf, size_t count)
     if (response >= 0) {
       buf_add(&ctx->plaintext_read_buffer, plain, plain_len);
       response = buf_remove(&ctx->plaintext_read_buffer, buf, count);
+      if ((response == 0) && (ctx->plaintext_read_buffer.length)) {
+        debug(1, "%s: read_encrypted: return zero bytes from buffer of length: %zu.", who,
+            ctx->plaintext_read_buffer.length);
+      }      
     }
     pthread_cleanup_pop(1);
   }
-
   return response;
 }
 
@@ -557,16 +629,21 @@ ssize_t write_encrypted(int fd, pair_cipher_bundle *ctx, const void *buf, size_t
 #endif
 
 ssize_t read_from_rtsp_connection(rtsp_conn_info *conn, void *buf, size_t count) {
-  if (count == 0)
-    debug(1, "asking to read zero bytes!");
+  if (count == 0) {
+    // A zero-length read would return 0, which the callers would take to mean "closed by the client".
+    debug(1, "Connection %d: asking to read zero bytes!", conn->connection_number);
+    errno = EINVAL;
+    return -1;
+  }
 
   ssize_t result = 0; // closed
+  errno = 0;          // so a stale errno from an earlier call can't be mistaken for a read error
   if (conn->fd > 0) {
 #ifdef CONFIG_AIRPLAY_2
     if (conn->ap2_pairing_context.control_cipher_bundle.cipher_ctx) {
       conn->ap2_pairing_context.control_cipher_bundle.is_encrypted = 1;
       result =
-          read_encrypted(conn->fd, &conn->ap2_pairing_context.control_cipher_bundle, buf, count);
+          read_encrypted(conn, conn->fd, &conn->ap2_pairing_context.control_cipher_bundle, buf, count);
 
     } else {
       result = read(conn->fd, buf, count);
@@ -575,13 +652,20 @@ ssize_t read_from_rtsp_connection(rtsp_conn_info *conn, void *buf, size_t count)
     result = read(conn->fd, buf, count);
     // In AP1, the RTSP connection is closed in this way, so it's not unexpected
 #endif
-    if ((result <= 0) && (errno != 0)) {
+    if (result < 0) {
+      int read_errno = errno;
       char errorstring[1024];
-      strerror_r(errno, (char *)errorstring, sizeof(errorstring));
+      strerror_r(read_errno, (char *)errorstring, sizeof(errorstring));
       debug(1,
             "Connection %d: read_from_rtsp_connection error %d \"%s\" attempting to read up to %zu "
             "bytes.",
-            conn->connection_number, errno, errorstring, count);
+            conn->connection_number, read_errno, errorstring, count);
+      errno = read_errno; // strerror_r may have changed it
+    } else if (result == 0) {
+      // end of file: the client closed the connection. That is not an error, whatever errno holds.
+      debug(2, "Connection %d: end of file on the RTSP connection (closed by the client).",
+            conn->connection_number);
+      errno = 0;
     }
   } else {
     debug(1, "Connection %d: attempt to read from a closed RTSP connection.",
@@ -972,9 +1056,9 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
 #ifdef CONFIG_AIRPLAY_2
 void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *req,
                      rtsp_message *resp) {
-  debug(2, "Connection %d: RECORD (AP2) on %s", conn->connection_number,
+  debug(3, "Connection %d: RECORD (AP2) on %s", conn->connection_number,
         get_category_string(conn->airplay_stream_category));
-  debug_log_rtsp_message_conn(conn, 2, "RECORD (AP2) incoming message", req);
+  debug_log_rtsp_message_conn(conn, 3, "RECORD (AP2) incoming message", req);
   msg_add_header(resp, "Audio-Latency", "0");
   resp->respcode = 200;
 }
@@ -1319,7 +1403,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
       goto user_fail;
     }
     plist_t qualifier_array_value = plist_array_get_item(qualifier, 0);
-    char *qualifier_array_val_cstr;
+    char *qualifier_array_val_cstr = NULL;
     plist_get_string_val(qualifier_array_value, &qualifier_array_val_cstr);
     if (qualifier_array_val_cstr == NULL) {
       debug(1, "GET /info Stage 1: first item in qualifier array not a string");
@@ -1889,14 +1973,14 @@ out:
   resp->contentlength = body_len;
   if (body)
     msg_add_header(resp, "Content-Type", "application/octet-stream");
-  debug_log_rtsp_message_conn(conn, 2, "pair-setup response", resp);
+  // debug_log_rtsp_message_conn(conn, 2, "pair-setup response", resp);
 }
 
 void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message *req,
                      rtsp_message *resp) {
-  debug(2, "Connection %d from \"%s\": handle_fp_setup,", conn->connection_number,
+  debug(3, "Connection %d from \"%s\": handle_fp_setup,", conn->connection_number,
         conn->ap2_client_name);
-  debug_log_rtsp_message_conn(conn, 2, "fp-setup request", req);
+  // debug_log_rtsp_message_conn(conn, 2, "fp-setup request", req);
 
   /* Fairplay magic */
   static uint8_t server_fp_reply1[] =
@@ -2018,7 +2102,7 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
         conn->ap2_client_name, req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "POST /configure req:", req);
 
-  int existingEnable_HK_Access_Control = config.enable_HK_Access_Control;
+  // int existingEnable_HK_Access_Control = config.enable_HK_Access_Control;
 
   plist_t response_plist = plist_new_dict();
 
@@ -2058,16 +2142,16 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
     debug(1, "no plist in POST /configure request");
   }
 
-  if (config.enable_HK_Access_Control != 0) {
-    config.airplay_statusflags |= (1 << 10); // DeviceWasSetupForHKAccessControl
-  } else {
-    config.airplay_statusflags &= (0xffffffff - (1 << 10));
-  }
 
-  if (config.enable_HK_Access_Control != existingEnable_HK_Access_Control) {
-    build_bonjour_strings(principal_conn);
-    mdns_update(txt_records, secondary_txt_records);
-  }
+  // if (config.enable_HK_Access_Control != 0) {
+  //   config.airplay_statusflags |= (1 << 10); // DeviceWasSetupForHKAccessControl
+  // } else {
+  //   config.airplay_statusflags &= (0xffffffff - (1 << 10));
+  // }
+
+  // if (config.enable_HK_Access_Control != existingEnable_HK_Access_Control) {
+  //   mdns_update_service_records(principal_conn);
+  // }
   plist_to_bin(response_plist, &resp->content, &resp->contentlength);
   plist_free(response_plist);
 
@@ -2129,6 +2213,15 @@ void handle_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   (void) req;
   // first, check that this is an airplay 2 session
   if (conn->airplay_type == ap_2) {
+#ifdef CONFIG_MRP_RELAY
+    // A remote-control-only connection carries a controller's MediaRemote messages. Any other
+    // connection is the source's, and its POST /command messages that have a stream number are
+    // replies and updates for a controller (see mrp_relay.c).
+    if (conn->airplay_stream_category == remote_control_stream)
+      mrp_relay_handle_command(conn, req);
+    else
+      mrp_relay_handle_sender_command(conn, req, resp);
+#endif
 #ifdef CONFIG_METADATA
     if (config.metadata_enabled != 0) {
       if (rtsp_message_contains_plist(req)) {
@@ -2451,6 +2544,37 @@ static void publish_ap2_client_identity(rtsp_conn_info *conn) {
 }
 #endif
 
+// A remote-control-only connection has just been set up. Say whether it comes from the same device
+// as the source of the audio (the principal connection), by comparing the client IP addresses, or
+// from some other device, or whether there is no source at the moment.
+static void log_remote_control_origin(rtsp_conn_info *conn) {
+  const char *rc_ip = conn->client_ip_string;
+  if (strncmp(rc_ip, "::ffff:", 7) == 0)
+    rc_ip += 7; // an IPv4 address in an IPv6 socket
+  pthread_rwlock_rdlock(&principal_conn_lock);
+  pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
+  if (principal_conn == NULL || principal_conn == conn) {
+    debug(2,
+          "Connection %d (\"%s\", %s): remote control connection. There is no source of audio at "
+          "the moment.",
+          conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
+          rc_ip);
+  } else {
+    const char *src_ip = principal_conn->client_ip_string;
+    if (strncmp(src_ip, "::ffff:", 7) == 0)
+      src_ip += 7;
+    debug(2,
+          "Connection %d (\"%s\", %s): remote control connection %s the source of the audio, "
+          "which is Connection %d (\"%s\", %s).",
+          conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
+          rc_ip,
+          strcmp(rc_ip, src_ip) == 0 ? "from the same device as" : "from a different device to",
+          principal_conn->connection_number,
+          principal_conn->ap2_client_name != NULL ? principal_conn->ap2_client_name : "?", src_ip);
+  }
+  pthread_cleanup_pop(1);
+}
+
 void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   int err;
 
@@ -2461,7 +2585,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   plist_t messagePlist = plist_from_rtsp_content(req);
 
   plist_t setupResponsePlist = plist_new_dict();
-  resp->respcode = 501;
+  resp->respcode = 400; // Bad Request
 
   // see if we can get a name for the client
 
@@ -2479,597 +2603,658 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 #endif
   if (streams == NULL) {
     // no "streams" plist, so it must (?) be an initial setup
-    debug(2,
-          "Connection %d SETUP: No \"streams\" array has been found -- create an event thread "
-          "and open a TCP port.",
-          conn->connection_number);
-    conn->airplay_stream_category = unspecified_stream_category;
-
-    // figure out what category of stream it is, by looking at the plist
-    plist_t timingProtocol = plist_dict_get_item(messagePlist, "timingProtocol");
-    if (timingProtocol != NULL) {
-      char *timingProtocolString = NULL;
-      plist_get_string_val(timingProtocol, &timingProtocolString);
-      if (timingProtocolString) {
-        if (strcmp(timingProtocolString, "PTP") == 0) {
-          debug(2, "Connection %d: AP2 PTP connection from %s:%u (\"%s\") to self at %s:%u.",
-                conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
-          conn->airplay_stream_category = ptp_stream;
-          conn->timing_type = ts_ptp;
-
-          do_pthread_setname(&conn->thread, "ap2_ptp_%d", conn->connection_number);
-
-        } else if (strcmp(timingProtocolString, "NTP") == 0) {
-          debug(1, "Connection %d: SETUP: NTP setup from %s:%u (\"%s\") to self at %s:%u.",
-                conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
-          conn->airplay_stream_category = ntp_stream;
-          conn->timing_type = ts_ntp;
-          do_pthread_setname(&conn->thread, "ap2_ntp_%d", conn->connection_number);
-        } else if (strcmp(timingProtocolString, "None") == 0) {
-          debug(3,
-                "Connection %d: SETUP: a \"None\" setup detected from %s:%u (\"%s\") to self at "
-                "%s:%u.",
-                conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
-          // now check to see if it's got the "isRemoteControlOnly" item and check it's true
-          plist_t isRemoteControlOnly = plist_dict_get_item(messagePlist, "isRemoteControlOnly");
-          if (isRemoteControlOnly != NULL) {
-            uint8_t isRemoteControlOnlyBoolean = 0;
-            plist_get_bool_val(isRemoteControlOnly, &isRemoteControlOnlyBoolean);
-            if (isRemoteControlOnlyBoolean != 0) {
-              debug(2,
-                    "Connection %d: SETUP: Remote Control Only connection from %s:%u (\"%s\") to "
-                    "self at %s:%u.",
-                    conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                    conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
-              conn->airplay_stream_category = remote_control_stream;
-              do_pthread_setname(&conn->thread, "ap2_rc_%d", conn->connection_number);
+    if (conn->connection_state == connection_setup_not_done) {
+      debug(3,
+            "Connection %d (\"%s\") SETUP: No \"streams\" array has been found -- create an event "
+            "thread and open a TCP port.",
+            conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?");
+      debug_log_rtsp_message_conn(conn, 3, "SETUP (AP2) no \"streams\" array.", req);
+      conn->airplay_stream_category = unspecified_stream_category;
+  
+      // figure out what category of stream it is, by looking at the plist
+      plist_t timingProtocol = plist_dict_get_item(messagePlist, "timingProtocol");
+      if (timingProtocol != NULL) {
+        char *timingProtocolString = NULL;
+        plist_get_string_val(timingProtocol, &timingProtocolString);
+        if (timingProtocolString) {
+          if (strcmp(timingProtocolString, "PTP") == 0) {
+            debug(2, "Connection %d: AP2 PTP connection from %s:%u (\"%s\") to self at %s:%u.",
+                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
+                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            conn->airplay_stream_category = ptp_stream;
+            conn->timing_type = ts_ptp;
+  
+            do_pthread_setname(&conn->thread, "ap2_ptp_%d", conn->connection_number);
+            
+          } else if (strcmp(timingProtocolString, "NTP") == 0) {
+            debug(1, "Connection %d: SETUP: NTP setup from %s:%u (\"%s\") to self at %s:%u.",
+                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
+                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            conn->airplay_stream_category = ntp_stream;
+            conn->timing_type = ts_ntp;
+            do_pthread_setname(&conn->thread, "ap2_ntp_%d", conn->connection_number);
+          } else if (strcmp(timingProtocolString, "None") == 0) {
+            debug(3,
+                  "Connection %d: SETUP: a \"None\" setup detected from %s:%u (\"%s\") to self at "
+                  "%s:%u.",
+                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
+                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            // now check to see if it's got the "isRemoteControlOnly" item and check it's true
+            plist_t isRemoteControlOnly = plist_dict_get_item(messagePlist, "isRemoteControlOnly");
+            if (isRemoteControlOnly != NULL) {
+              uint8_t isRemoteControlOnlyBoolean = 0;
+              plist_get_bool_val(isRemoteControlOnly, &isRemoteControlOnlyBoolean);
+              if (isRemoteControlOnlyBoolean != 0) {
+                debug(3,
+                      "Connection %d: SETUP: Remote Control Only connection from %s:%u (\"%s\") to "
+                      "self at %s:%u.",
+                      conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
+                      conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+                conn->airplay_stream_category = remote_control_stream;
+                do_pthread_setname(&conn->thread, "ap2_rc_%d", conn->connection_number);
+              } else {
+                debug(1,
+                      "Connection %d: SETUP: a \"None\" setup detected, with "
+                      "\"isRemoteControlOnly\" item set to \"false\".",
+                      conn->connection_number);
+              }
             } else {
               debug(1,
-                    "Connection %d: SETUP: a \"None\" setup detected, with "
-                    "\"isRemoteControlOnly\" item set to \"false\".",
+                    "Connection %d: SETUP: a \"None\" setup detected, but no "
+                    "\"isRemoteControlOnly\" item detected.",
                     conn->connection_number);
             }
-          } else {
-            debug(1,
-                  "Connection %d: SETUP: a \"None\" setup detected, but no "
-                  "\"isRemoteControlOnly\" item detected.",
-                  conn->connection_number);
           }
-        }
-
-        debug(2, "Connection %d from \"%s\": %s SETUP %s Content-Length %d",
-              conn->connection_number, conn->ap2_client_name,
-              get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
-        debug_log_rtsp_message_conn(
-            conn, 2, "Initial (i.e. no streams array) SETUP (AirPlay 2) incoming message", req);
-
-        // here, we know it's an initial setup and we know the kind of setup being requested
-        // if it's a full service PTP stream, we should get groupUUID, groupContainsGroupLeader and
-        // timingPeerList
-        if (conn->airplay_stream_category == ptp_stream) {
-          debug_log_rtsp_message(3, "SETUP (no streams) \"PTP\" message", req);
-          // Get the Group UUID      
-          plist_t groupUUID = plist_dict_get_item(messagePlist, "groupUUID");
-          if (groupUUID) {
-            char *gid = NULL;
-            plist_get_string_val(groupUUID, &gid);
-            if (gid) {
-              if (conn->airplay_gid)
-                free(conn->airplay_gid);
-              conn->airplay_gid = gid; // it'll be free'd later on...
-            } else {
-              debug(1, "Invalid groupUUID");
-            }
-          } else {
-            debug(3, "No groupUUID in SETUP");
-          }
-
-          // See if the group contains a group leader
-          plist_t groupContainsGroupLeader =
-              plist_dict_get_item(messagePlist, "groupContainsGroupLeader");
-          if (groupContainsGroupLeader) {
-            uint8_t value = 0;
-            plist_get_bool_val(groupContainsGroupLeader, &value);
-            conn->groupContainsGroupLeader = value;
-            debug(3, "Updated groupContainsGroupLeader to %u", conn->groupContainsGroupLeader);
-          } else {
-            debug(3, "No groupContainsGroupLeader in SETUP");
-          }
-
-          // Open an event port and create an event handler thread
-          // Open port...
-          conn->local_event_port = 0; // any port
-          int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
-                                          conn->self_ip_string, conn->self_scope_id,
-                                          &conn->local_event_port, &conn->event_socket);
-          if (lerr) {
-            die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an "
-                "event "
-                "port",
-                conn->connection_number, lerr);
-          }
-
-          listen(conn->event_socket, 128); // ensure socket is open before telling client!
-
-          debug(2, "Connection %d: TCP PTP event port opened: %u.", conn->connection_number,
-                conn->local_event_port);
-
-          // Create an event handler thread...
-          if (conn->rtp_event_thread != NULL)
-            debug(1, "previous rtp_event_thread allocation not freed, it seems.");
-          conn->ap2_event_receiver_exited = 0;
-          conn->rtp_event_thread = malloc(sizeof(pthread_t));
-          if (conn->rtp_event_thread == NULL)
-            die("Couldn't allocate space for pthread_t");
-
-          // Put the new event port information in the response...
-          named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
-                               "ap2_ptp_evt_%d", conn->connection_number);
-          plist_dict_set_item(setupResponsePlist, "eventPort",
-                              plist_new_uint(conn->local_event_port));
-          plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0)); // dummy
-
-          // Make up the timing peer info list part of the response...
-          plist_t timing_peer_info = plist_dict_get_item(messagePlist, "timingPeerInfo");
-          if (timing_peer_info) {
-            plist_t timingPeerInfoPlist = plist_new_dict();
-            plist_t addresses = plist_new_array(); // to hold the device's interfaces
-            plist_array_append_item(addresses, plist_new_string(conn->self_ip_string));
-            //            debug(1,"self ip: \"%s\"", conn->self_ip_string);
-
-            int oldState;
-            pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState); // make this un-cancellable
-            struct ifaddrs *addrs, *iap;
-            getifaddrs(&addrs);
-            for (iap = addrs; iap != NULL; iap = iap->ifa_next) {
-              // debug(1, "Interface index %d, name: \"%s\"",if_nametoindex(iap->ifa_name),
-              // iap->ifa_name);
-              if ((iap->ifa_addr) && (iap->ifa_netmask) && (iap->ifa_flags & IFF_UP) &&
-                  ((iap->ifa_flags & IFF_LOOPBACK) == 0)) {
-                char buf[INET6_ADDRSTRLEN + 1]; // +1 for a NUL
-                memset(buf, 0, sizeof(buf));
-                if (iap->ifa_addr->sa_family == AF_INET6) {
-                  struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)(iap->ifa_addr);
-                  inet_ntop(AF_INET6, (void *)&addr6->sin6_addr, buf, sizeof(buf));
-                  plist_array_append_item(addresses, plist_new_string(buf));
-                } else {
-                  struct sockaddr_in *addr = (struct sockaddr_in *)(iap->ifa_addr);
-                  inet_ntop(AF_INET, (void *)&addr->sin_addr, buf, sizeof(buf));
-                  plist_array_append_item(addresses, plist_new_string(buf));
-                }
+  
+          debug(3, "Connection %d from \"%s\": %s SETUP %s Content-Length %d",
+                conn->connection_number, conn->ap2_client_name,
+                get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+          debug_log_rtsp_message_conn(
+              conn, 3, "Initial (i.e. no streams array) SETUP (AirPlay 2) incoming message", req);
+  
+          // here, we know it's an initial setup and we know the kind of setup being requested
+          // if it's a full service PTP stream, we should get groupUUID, groupContainsGroupLeader and
+          // timingPeerList
+          if (conn->airplay_stream_category == ptp_stream) {
+            debug_log_rtsp_message(3, "SETUP (no streams) \"PTP\" message", req);
+            // Get the Group UUID      
+            plist_t groupUUID = plist_dict_get_item(messagePlist, "groupUUID");
+            if (groupUUID) {
+              char *gid = NULL;
+              plist_get_string_val(groupUUID, &gid);
+              if (gid) {
+                if (conn->airplay_gid)
+                  free(conn->airplay_gid);
+                conn->airplay_gid = gid; // it'll be free'd later on...
+              } else {
+                debug(1, "Invalid groupUUID");
               }
+            } else {
+              debug(3, "No groupUUID in SETUP");
             }
-            freeifaddrs(addrs);
-            pthread_setcancelstate(oldState, NULL);
-            // Add the newly created timingPeerInfo iin the response
-            plist_dict_set_item(timingPeerInfoPlist, "Addresses", addresses);
-            plist_dict_set_item(timingPeerInfoPlist, "ID",
-                                plist_new_string(conn->self_ip_string));
-            plist_dict_set_item(setupResponsePlist, "timingPeerInfo", timingPeerInfoPlist);
-          } else {
-            debug(1, "SETUP on Connection %d: PTP setup -- no timingPeerInfo plist.",
-                  conn->connection_number);
-          }
-          resp->respcode = 200;
-        } else if (conn->airplay_stream_category == ntp_stream) {
-          debug(1, "SETUP on Connection %d: ntp stream handling is not implemented!",
-                conn->connection_number);
-          warn("Shairport Sync can not handle NTP streams.");
-        } else if (conn->airplay_stream_category == remote_control_stream) {
-
-          debug_log_rtsp_message(3, "SETUP (no stream) \"isRemoteControlOnly\" message", req);
-
-          // get a port to use as an event port
-          // bind a new TCP port and get a socket
-          conn->local_event_port = 0; // any port
-          int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
-                                          conn->self_ip_string, conn->self_scope_id,
-                                          &conn->local_event_port, &conn->event_socket);
-          if (lerr) {
-            die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an event "
-                "port",
-                conn->connection_number, lerr);
-          }
-
-          listen(conn->event_socket, 128); // ensure socket is open before telling client
-
-          debug(2, "Connection %d SETUP (RC): TCP Remote Control event port opened: %u.",
-                conn->connection_number, conn->local_event_port);
-          if (conn->rtp_event_thread != NULL)
-            debug(1,
-                  "Connection %d SETUP (RC): previous rtp_event_thread allocation not freed, it "
-                  "seems.",
-                  conn->connection_number);
-          conn->ap2_event_receiver_exited = 0;
-          conn->rtp_event_thread = malloc(sizeof(pthread_t));
-          if (conn->rtp_event_thread == NULL)
-            die("Couldn't allocate space for pthread_t");
-          named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
-                               "ap2_rc_evt_%d", conn->connection_number);
-          plist_dict_set_item(setupResponsePlist, "eventPort",
-                              plist_new_uint(conn->local_event_port));
-          debug(2, "SETUP on Connection %d: RemoteControl Only eventPort %u.",
-                conn->connection_number, conn->local_event_port);
-          // plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0));
-          //  cancel_all_RTSP_threads(
-          //     remote_control_stream,
-          //     conn->connection_number); // kill all the other remote control listeners
-
-          resp->respcode = 200;
-        } else {
-          debug(1, "SETUP on Connection %d: an unrecognised \"%s\" setup detected.",
-                conn->connection_number, timingProtocolString);
-          warn("Shairport Sync can not handle streams of this type: \"%s\".", timingProtocolString);
-        }
-        free(timingProtocolString);
-      } else {
-        debug(1, "SETUP on Connection %d: Can't retrieve timingProtocol string in initial SETUP.",
-              conn->connection_number);
-      }
-    } else {
-      debug(1,
-            "SETUP on Connection %d: Unrecognised SETUP incoming message from \"%s\": no "
-            "timingProtocol or streams plist found.",
-            conn->connection_number, (const char *)conn->client_ip_string);
-      debug_log_rtsp_message(1, "Unrecognised SETUP incoming message.", req);
-      warn("Unrecognised SETUP incoming message -- ignored.");
-    }
-  } else {
-    // we have a streams item, to this seems to be the second phase of a setup
-    if (conn->airplay_stream_category == ptp_stream) {
-      
-      // probably don't need this check...
-      /*
-      if (conn->player_thread) {
-        debug(1, "stopping a running player during setup phase 2");
-        player_stop(conn); // this nulls the player_thread and cancels the threads...
-        activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
-      }
-      */
-      
-      // airplay 2 always allows interruption, so should never return
-      // play_lock_aquisition_failed
-      if (get_play_lock(conn, 1) != play_lock_aquisition_failed) {
-        debug(2, "Connection %d: %s AP2 setup -- play lock acquired.", conn->connection_number,
-              get_category_string(conn->airplay_stream_category));
-
-#ifdef CONFIG_METADATA
-        send_ssnc_metadata('conn', conn->client_ip_string, strlen(conn->client_ip_string), 1);
-        send_ssnc_metadata('clip', conn->client_ip_string, strlen(conn->client_ip_string), 1);
-        send_ssnc_metadata('svip', conn->self_ip_string, strlen(conn->self_ip_string), 1);
-#endif
-
-        if (ptp_shm_interface_open() !=
-            0) // it should be open already, but just in case it isn't...
-          die("Can not access the NQPTP service. Has it stopped running?");
-
-        set_client_as_ptp_clock(conn);
-        ptp_send_control_message_string(
-            "B"); // signify clock dependability period is "B"eginning (or continuing)
-        plist_t stream0 = plist_array_get_item(streams, 0);
   
-        plist_t streams_array = plist_new_array(); // to hold the ports and stuff
-        plist_t stream0dict = plist_new_dict();
-  
-        // get the session key -- it must have one
-  
-        plist_t item = plist_dict_get_item(stream0, "shk"); // session key
-        uint64_t item_value = 0;
-        if (item != NULL) {
-          plist_get_data_val(item, (char **)&conn->session_key,
-                             &item_value); // item_value is the session key length (?)
-          debug(4, "session_key length is %" PRIu64 ".", item_value);
-          // The session key is used later as a fixed 32-byte ChaCha20-Poly1305-IETF
-          // key (see rtp.c). Reject any other length instead of reading past the end
-          // of a short key on every packet decrypt.
-          if (item_value != 32) {
-            warn("Connection %d: SETUP \"shk\" session key length is %" PRIu64
-                 ", not 32 bytes; ignoring it.",
-                 conn->connection_number, item_value);
-            if (conn->session_key != NULL) {
-              free(conn->session_key);
-              conn->session_key = NULL;
+            // See if the group contains a group leader
+            plist_t groupContainsGroupLeader =
+                plist_dict_get_item(messagePlist, "groupContainsGroupLeader");
+            if (groupContainsGroupLeader) {
+              uint8_t value = 0;
+              plist_get_bool_val(groupContainsGroupLeader, &value);
+              conn->groupContainsGroupLeader = value;
+              debug(3, "Updated groupContainsGroupLeader to %u", conn->groupContainsGroupLeader);
+            } else {
+              debug(3, "No groupContainsGroupLeader in SETUP");
             }
-          }
-        } else {
-          warn("No session key (shk) property in setup! This is fatal!");
-          // This doesn't work right now. Not sure how to proceed.
-          //debug(1, "shared secret length is %zu.", conn->pair_setup_result->shared_secret_len);
-          //unsigned char *zeroSessionKey = calloc(conn->pair_setup_result->shared_secret_len, 1);
-          // memcpy(zeroSessionKey, conn->pair_setup_result->shared_secret, 32);
-          //conn->session_key = zeroSessionKey;
-        }
   
-        // get the compression type
-        // this seems to be static -- a stream's encoding can change dynamically, it seems
-        item = plist_dict_get_item(stream0, "ct"); // compression type
-        if (item != NULL) {
-          plist_get_uint_val(item, &item_value);
-          conn->compressionType = item_value;
-          // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
-        } else {
-          debug(1, "No compression type (ct) property found in setup.");
-        }
-  
-        // get the max frames per packet
-        item = plist_dict_get_item(stream0, "spf"); // samples per frame (?)
-        if (item != NULL) {
-          plist_get_uint_val(item, &item_value);
-          // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
-          debug(3, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".", item_value);
-          conn->frames_per_packet = item_value;
-        } else {
-          warn("No frames per packet (spf) property found in setup!");
-        }
-  
-        // bind a new UDP port and get a socket
-        conn->local_ap2_control_port = 0; // any port
-        err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
-                                   conn->self_scope_id, &conn->local_ap2_control_port,
-                                   &conn->ap2_control_socket);
-        if (err) {
-          die("Error %d: could not find a UDP port to use as an ap2_control port", err);
-        }
-        debug(2, "Connection %d: UDP control port opened: %u.", conn->connection_number,
-              conn->local_ap2_control_port);
-  
-        named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
-                             (void *)conn, "ap2_cn_%d", conn->connection_number);
-  
-        // get the DACP-ID and Active Remote for remote control stuff
-  
-        char *ar = msg_get_header(req, "Active-Remote");
-        if (ar) {
-          debug(3, "Connection %d: SETUP AP2 -- Active-Remote string seen: \"%s\".",
-                conn->connection_number, ar);
-          // get the active remote
-          if (conn->dacp_active_remote) // this is in case SETUP was previously called
-            free(conn->dacp_active_remote);
-          conn->dacp_active_remote = strdup(ar);
-  #ifdef CONFIG_METADATA
-          send_metadata('ssnc', 'acre', ar, strlen(ar), req, 1);
+  #ifdef CONFIG_MRP_RELAY
+            // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
+            // the Relay flag (bit 11) will not be set when this connection gets the play lock.
+            conn->sender_supports_relay = 0;
+            plist_t senderSupportsRelay = plist_dict_get_item(messagePlist, "senderSupportsRelay");
+            if (senderSupportsRelay != NULL) {
+              uint8_t value = 0;
+              plist_get_bool_val(senderSupportsRelay, &value);
+              conn->sender_supports_relay = (value != 0);
+            }
+            if (conn->sender_supports_relay == 0)
+              debug(1,
+                    "Connection %d (\"%s\"): SETUP: senderSupportsRelay is %s -- the Relay flag will "
+                    "not be set.",
+                    conn->connection_number,
+                    conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
+                    senderSupportsRelay == NULL ? "missing" : "false");
   #endif
-        } else {
-          debug(2, "Connection %d: SETUP AP2 no Active-Remote information in the the SETUP Record.",
-                conn->connection_number);
-          if (conn->dacp_active_remote) { // this is in case SETUP was previously called
-            free(conn->dacp_active_remote);
-            conn->dacp_active_remote = NULL;
-          }
-        }
   
-        ar = msg_get_header(req, "DACP-ID");
-        if (ar) {
-          debug(3, "Connection %d: SETUP AP2 -- DACP-ID string seen: \"%s\".",
-                conn->connection_number, ar);
-          if (conn->dacp_id) // this is in case SETUP was previously called
-            free(conn->dacp_id);
-          conn->dacp_id = strdup(ar);
+            // This connection has decided to play to us, so get the play lock now,
+            // breaking in on any existing session, and tell everyone with the metadata.
+            // AirPlay 2 always allows interruption, so this should never fail.
+            if (get_play_lock(conn, 1) == play_lock_aquisition_failed) {
+              // this should never happen!
+              debug(1, "SETUP on Connection %d: could not become principal conn.",
+                    conn->connection_number);
+              resp->respcode = 453;
+            } else {
+              debug(2, "Connection %d: %s AP2 setup -- play lock acquired.", conn->connection_number,
+                    get_category_string(conn->airplay_stream_category));
   #ifdef CONFIG_METADATA
-          send_metadata('ssnc', 'daid', ar, strlen(ar), req, 1);
+              send_ssnc_metadata('conn', conn->client_ip_string, strlen(conn->client_ip_string), 1);
+              send_ssnc_metadata('clip', conn->client_ip_string, strlen(conn->client_ip_string), 1);
+              send_ssnc_metadata('svip', conn->self_ip_string, strlen(conn->self_ip_string), 1);
   #endif
-        } else {
-          debug(2, "Connection %d: SETUP AP2 doesn't include DACP-ID string information.",
-                conn->connection_number);
-          if (conn->dacp_id) { // this is in case SETUP was previously called
-            free(conn->dacp_id);
-            conn->dacp_id = NULL;
-          }
-        }
   
-        // now, get the type of the stream.
-        item = plist_dict_get_item(stream0, "type");
-        item_value = 0;
-        plist_get_uint_val(item, &item_value);
-        conn->type = item_value;
-        switch (item_value) {
-        case 96: {
-          debug(4, "Connection %d. AP2 Realtime Audio Stream SETUP.", conn->connection_number);
-          debug_log_rtsp_message(4, "AP2 Realtime Audio Stream SETUP incoming message:", req);
-  
-          conn->stream.type = ast_apple_lossless;
-          conn->airplay_stream_type = realtime_stream;
-          // get the sample rate
-          item = plist_dict_get_item(stream0, "sr"); // sample rate
-          if (item != NULL) {
-            plist_get_uint_val(item, &item_value);
-            // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
-            conn->input_rate = item_value;
-            debug(4, "Set conn->input_rate: %u.", conn->input_rate);
-          } else {
-            debug(1, "Connection %d. No sample rate (sr) property found in setup.",
-                  conn->connection_number);
-          }
-  
-          item = plist_dict_get_item(stream0, "spf"); // samples per frame
-          if (item != NULL) {
-            plist_get_uint_val(item, &item_value);
-            conn->frames_per_packet = item_value;
-            debug(4, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
-          } else {
-            debug(1, "Connection %d. No samples per frame (spf) property found in setup.",
-                  conn->connection_number);
-          }
-  
-          // bind a new UDP port and get a socket
-          conn->local_realtime_audio_port = 0; // any port
-          err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
-                                     conn->self_scope_id, &conn->local_realtime_audio_port,
-                                     &conn->realtime_audio_socket);
-          if (err) {
-            die("Error %d: could not find a UDP port to use as a realtime_audio port", err);
-          }
-          debug(2, "Connection %d: UDP realtime audio port opened: %u.", conn->connection_number,
-                conn->local_realtime_audio_port);
-  
-          named_pthread_create(&conn->rtp_realtime_audio_thread, NULL, &rtp_realtime_audio_receiver,
-                               (void *)conn, "ap2_ra_%d", conn->connection_number);
-          plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
-          plist_dict_set_item(stream0dict, "dataPort",
-                              plist_new_uint(conn->local_realtime_audio_port));
-  
-          debug(2, "Realtime Stream Play");
-          activity_monitor_signify_activity(1);
-          player_play(conn);
-  
-          conn->rtp_running = 1; // hack!
-        } break;
-        case 103: {
-          debug_log_rtsp_message(3, "Buffered Audio Stream SETUP incoming message", req);
-          conn->airplay_stream_type = buffered_stream;
-  
-          // get the audio format code
-          item = plist_dict_get_item(stream0, "audioFormat"); // audio format
-          if (item != NULL) {
-            plist_get_uint_val(item, &conn->audio_format);
-            // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
-            // seems to be only the initial format -- it seems as if it can change dynamically
-          } else {
-            debug(1, "No audio format (audioFormat) property found in setup.");
-          }
-  
-          // bind a new TCP port and get a socket
-          conn->local_buffered_audio_port = 0; // any port
-          err = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family, conn->self_ip_string,
-                                     conn->self_scope_id, &conn->local_buffered_audio_port,
-                                     &conn->buffered_audio_socket);
-          if (err) {
-            die("SETUP on Connection %d: Error %d: could not find a TCP port to use as a "
-                "buffered_audio port",
-                conn->connection_number, err);
-          }
-  
-          listen(conn->buffered_audio_socket, 128); // ensure it's open before telling the client
-  
-          debug(2, "Connection %d: TCP Buffered Audio port opened: %u.", conn->connection_number,
-                conn->local_buffered_audio_port);
-  
-          activity_monitor_signify_activity(1);
-  
-          // debug(1, "Connection %d: create rtp_buffered_audio_thread", conn->connection_number);
-  
-          named_pthread_create_with_priority(&conn->rtp_buffered_audio_thread, 2,
-                                             &rtp_buffered_audio_processor, (void *)conn, "ap2_ba_%d",
-                                             conn->connection_number);
-  
-          plist_dict_set_item(stream0dict, "type", plist_new_uint(103));
-          plist_dict_set_item(stream0dict, "dataPort",
-                              plist_new_uint(conn->local_buffered_audio_port));
-          plist_dict_set_item(stream0dict, "audioBufferSize",
-                              plist_new_uint(conn->ap2_audio_buffer_size));
-  
-          // this should be cancelled by an activity_monitor_signify_activity(1)
-          // call in the SETRATEANCHORI handler, which should come up right away
-          activity_monitor_signify_activity(0);
-          player_play(conn);
-          conn->rtp_running = 1; // hack!
-        } break;
-        case 130: {
-          debug(1, "Remote Control Setup Received on a PTP connection.");
-          debug_log_rtsp_message(2, "Incoming message", req);
-        } break;
-        default:
-          debug(1, "SETUP on Connection %d: Unhandled stream type %" PRIu64 ".",
-                conn->connection_number, item_value);
-          debug_log_rtsp_message(1, "Unhandled stream type incoming message", req);
-        }
-  
-        plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
-  
-        plist_array_append_item(streams_array, stream0dict);
-        plist_dict_set_item(setupResponsePlist, "streams", streams_array);
-  
-        // since the GID from the client has been acquired, update the airplay bonjour strings.
-        build_bonjour_strings(conn);
-        debug(2, "Connection %d: SETUP mdns_update on %s.", conn->connection_number,
-              get_category_string(conn->airplay_stream_category));
-        mdns_update(txt_records, secondary_txt_records);
-#ifdef CONFIG_METADATA
-        publish_ap2_client_identity(conn);
-#endif
-        resp->respcode = 200;
-      } else {
-        // this should never happen!
-        debug(1, "SETUP on Connection %d: could not become principal conn.",
-              conn->connection_number);
-        resp->respcode = 453;
-      }
-    } else if (conn->airplay_stream_category == remote_control_stream) {
-      debug(3, "Connection %d (RC): SETUP: Remote Control Only with stream received from %s.",
-            conn->connection_number, conn->client_ip_string);
-      debug_log_rtsp_message(3, "Remote Control Stream SETUP incoming message", req);
-
-      plist_t seed_item = NULL;
-      // the data port and listener thread may already have been set up
-      // if so, the local_data_port will be non-zero
-
-      if (conn->local_data_port == 0) {
-        // set up data channel ciphering
-        plist_t dict = plist_array_get_item(streams, 0);
-        if (dict != NULL) {
-          // get the seed that becomes the suffix for the salt
-          seed_item = plist_dict_get_item(dict, "seed"); // session key
-          uint64_t seed = 0;
-          if (seed_item != NULL) {
-            plist_get_uint_val(seed_item, &seed);
-            char salt_suffix[256] = "";
-            snprintf(salt_suffix, sizeof(salt_suffix), "%" PRIu64 "", seed);
-            conn->ap2_pairing_context.data_cipher_bundle.cipher_ctx =
-                pair_cipher_new(PAIR_SERVER_HOMEKIT, 5, conn->pair_setup_result->shared_secret,
-                                conn->pair_setup_result->shared_secret_len,
-                                salt_suffix); // last argument is the (possible) dynamic salt suffix
-            if (conn->ap2_pairing_context.data_cipher_bundle.cipher_ctx != NULL) {
-              conn->ap2_pairing_context.data_cipher_bundle.description = strdup("DataStream");
-              // get a port to use as an data port
-              // bind a new TCP port and get a socket
-              conn->local_data_port = 0; // any port
+              // Open an event port and create an event handler thread
+              // Open port...
+              conn->local_event_port = 0; // any port
               int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
                                               conn->self_ip_string, conn->self_scope_id,
-                                              &conn->local_data_port, &conn->data_socket);
+                                              &conn->local_event_port, &conn->event_socket);
               if (lerr) {
-                die("SETUP on Connection %d (RC): Error %d: could not find a TCP port to use as a "
-                    "data "
+                die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an "
+                    "event "
                     "port",
                     conn->connection_number, lerr);
               }
-              listen(conn->data_socket,
-                     128); // open port for listening before telling the client about it!
-
-              debug(2, "Connection %d SETUP (RC): TCP Remote Control data port opened: %u.",
-                    conn->connection_number, conn->local_data_port);
-            } else {
-              debug(1, "Connection %d: SETUP: Error setting up rtsp data channel ciphering.",
-                    conn->connection_number);
+  
+              listen(conn->event_socket, 128); // ensure socket is open before telling client!
+  
+              debug(2, "Connection %d: TCP PTP event port opened: %u.", conn->connection_number,
+                    conn->local_event_port);
+  
+              // Create an event handler thread...
+              if (conn->rtp_event_thread != NULL)
+                debug(1, "previous rtp_event_thread allocation not freed, it seems.");
+              conn->ap2_event_receiver_exited = 0;
+              conn->rtp_event_thread = malloc(sizeof(pthread_t));
+              if (conn->rtp_event_thread == NULL)
+                die("Couldn't allocate space for pthread_t");
+  
+              // Put the new event port information in the response...
+              named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
+                                   "ap2_ptp_evt_%d", conn->connection_number);
+              plist_dict_set_item(setupResponsePlist, "eventPort",
+                                  plist_new_uint(conn->local_event_port));
+              plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0)); // dummy
+  
+              // Make up the timing peer info list part of the response...
+              plist_t timing_peer_info = plist_dict_get_item(messagePlist, "timingPeerInfo");
+              if (timing_peer_info) {
+                plist_t timingPeerInfoPlist = plist_new_dict();
+                plist_t addresses = plist_new_array(); // to hold the device's interfaces
+                plist_array_append_item(addresses, plist_new_string(conn->self_ip_string));
+                //            debug(1,"self ip: \"%s\"", conn->self_ip_string);
+  
+                int oldState;
+                pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState); // make this un-cancellable
+                struct ifaddrs *addrs, *iap;
+                getifaddrs(&addrs);
+                for (iap = addrs; iap != NULL; iap = iap->ifa_next) {
+                  // debug(1, "Interface index %d, name: \"%s\"",if_nametoindex(iap->ifa_name),
+                  // iap->ifa_name);
+                  if ((iap->ifa_addr) && (iap->ifa_netmask) && (iap->ifa_flags & IFF_UP) &&
+                      ((iap->ifa_flags & IFF_LOOPBACK) == 0)) {
+                    char buf[INET6_ADDRSTRLEN + 1]; // +1 for a NUL
+                    memset(buf, 0, sizeof(buf));
+                    if (iap->ifa_addr->sa_family == AF_INET6) {
+                      struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)(iap->ifa_addr);
+                      inet_ntop(AF_INET6, (void *)&addr6->sin6_addr, buf, sizeof(buf));
+                      plist_array_append_item(addresses, plist_new_string(buf));
+                    } else {
+                      struct sockaddr_in *addr = (struct sockaddr_in *)(iap->ifa_addr);
+                      inet_ntop(AF_INET, (void *)&addr->sin_addr, buf, sizeof(buf));
+                      plist_array_append_item(addresses, plist_new_string(buf));
+                    }
+                  }
+                }
+                freeifaddrs(addrs);
+                pthread_setcancelstate(oldState, NULL);
+                // Add the newly created timingPeerInfo iin the response
+                plist_dict_set_item(timingPeerInfoPlist, "Addresses", addresses);
+                plist_dict_set_item(timingPeerInfoPlist, "ID",
+                                    plist_new_string(conn->self_ip_string));
+                plist_dict_set_item(setupResponsePlist, "timingPeerInfo", timingPeerInfoPlist);
+              } else {
+                debug(1, "SETUP on Connection %d: PTP setup -- no timingPeerInfo plist.",
+                      conn->connection_number);
+              }
+              resp->respcode = 200;
             }
-          } else {
-            debug(2, "Connection %d: SETUP: No data channel encryption salt seed found.",
+          } else if (conn->airplay_stream_category == ntp_stream) {
+            debug(1, "SETUP on Connection %d: ntp stream handling is not implemented!",
                   conn->connection_number);
+            warn("Shairport Sync can not handle NTP streams.");
+          } else if (conn->airplay_stream_category == remote_control_stream) {
+  
+            debug_log_rtsp_message(3, "SETUP (no stream) \"isRemoteControlOnly\" message", req);
+  
+            // get a port to use as an event port
+            // bind a new TCP port and get a socket
+            conn->local_event_port = 0; // any port
+            int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
+                                            conn->self_ip_string, conn->self_scope_id,
+                                            &conn->local_event_port, &conn->event_socket);
+            if (lerr) {
+              die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an event "
+                  "port",
+                  conn->connection_number, lerr);
+            }
+  
+            listen(conn->event_socket, 128); // ensure socket is open before telling client
+  
+            debug(2, "Connection %d SETUP (RC): TCP Remote Control event port opened: %u.",
+                  conn->connection_number, conn->local_event_port);
+            if (conn->rtp_event_thread != NULL)
+              debug(1,
+                    "Connection %d SETUP (RC): previous rtp_event_thread allocation not freed, it "
+                    "seems.",
+                    conn->connection_number);
+            conn->ap2_event_receiver_exited = 0;
+            conn->rtp_event_thread = malloc(sizeof(pthread_t));
+            if (conn->rtp_event_thread == NULL)
+              die("Couldn't allocate space for pthread_t");
+            named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
+                                 "ap2_rc_evt_%d", conn->connection_number);
+            plist_dict_set_item(setupResponsePlist, "eventPort",
+                                plist_new_uint(conn->local_event_port));
+            debug(2, "SETUP on Connection %d: RemoteControl Only eventPort %u.",
+                  conn->connection_number, conn->local_event_port);
+            log_remote_control_origin(conn);
+            // plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0));
+            //  cancel_all_RTSP_threads(
+            //     remote_control_stream,
+            //     conn->connection_number); // kill all the other remote control listeners
+  
+            resp->respcode = 200;
+          } else {
+            debug(1, "SETUP on Connection %d: an unrecognised \"%s\" setup detected.",
+                  conn->connection_number, timingProtocolString);
+            warn("Shairport Sync can not handle streams of this type: \"%s\".", timingProtocolString);
           }
+          free(timingProtocolString);
         } else {
-          debug(1, "Connection %d: SETUP: Could not find the streams array",
+          debug(1, "SETUP on Connection %d: Can't retrieve timingProtocol string in initial SETUP.",
                 conn->connection_number);
         }
       } else {
-        debug(1, "Connection %d SETUP (RC): data port already allocated.", conn->connection_number);
+        debug(1,
+              "SETUP on Connection %d: Unrecognised SETUP incoming message from \"%s\": no "
+              "timingProtocol or streams plist found.",
+              conn->connection_number, (const char *)conn->client_ip_string);
+        debug_log_rtsp_message(1, "Unrecognised SETUP incoming message.", req);
+        warn("Unrecognised SETUP incoming message -- ignored.");
       }
-      plist_t coreResponseDict = plist_new_dict();
-      plist_dict_set_item(coreResponseDict, "streamID", plist_new_uint(1));
-      plist_dict_set_item(coreResponseDict, "type", plist_new_uint(130));
-      if (seed_item != NULL)
-        plist_dict_set_item(coreResponseDict, "dataPort", plist_new_uint(conn->local_data_port));
-
-      plist_t coreResponseArray = plist_new_array();
-      plist_array_append_item(coreResponseArray, coreResponseDict);
-      plist_dict_set_item(setupResponsePlist, "streams", coreResponseArray);
-
-      resp->respcode = 200;
     } else {
-      debug(1, "Connection %d: SETUP: Stream received but no airplay category set. Nothing done.",
-            conn->connection_number);
+      // already set up phase 1
+      debug(1, "Connection %d: SETUP initial setup already received. The connection will be closed.", conn->connection_number);
     }
+    if (resp->respcode == 200) {
+      conn->connection_state = connection_phase_one_setup_done;
+    } else {
+      debug(1, "SETUP on Connection %d: initial setup failed. The connection will be closed.",conn->connection_number);
+    }
+  } else {
+    debug_log_rtsp_message_conn(conn, 3, "SETUP (AP2) with \"streams\" array.", req);
+    // we have a streams item, to this seems to be the second phase of a setup
+    if (conn->connection_state == connection_phase_one_setup_done) {
+      if (conn->airplay_stream_category == ptp_stream) {
+        
+        // probably don't need this check...
+        /*
+        if (conn->player_thread) {
+          debug(1, "stopping a running player during setup phase 2");
+          player_stop(conn); // this nulls the player_thread and cancels the threads...
+          activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
+        }
+        */
+        
+        // the play lock is acquired in the first (non-stream) phase of SETUP,
+        // so just check that this connection still has it (it may have been pre-empted).
+        pthread_rwlock_rdlock(&principal_conn_lock);
+        int has_play_lock = (principal_conn == conn);
+        pthread_rwlock_unlock(&principal_conn_lock);
+        if (has_play_lock) {
+          if (ptp_shm_interface_open() !=
+              0) // it should be open already, but just in case it isn't...
+            die("Can not access the NQPTP service. Has it stopped running?");
+  
+          set_client_as_ptp_clock(conn);
+          ptp_send_control_message_string(
+              "B"); // signify clock dependability period is "B"eginning (or continuing)
+          plist_t stream0 = plist_array_get_item(streams, 0);
+    
+          plist_t streams_array = plist_new_array(); // to hold the ports and stuff
+          plist_t stream0dict = plist_new_dict();
+    
+          // get the session key -- it must have one
+    
+          plist_t item = plist_dict_get_item(stream0, "shk"); // session key
+          uint64_t item_value = 0;
+          if (item != NULL) {
+            plist_get_data_val(item, (char **)&conn->session_key,
+                               &item_value); // item_value is the session key length (?)
+            debug(4, "session_key length is %" PRIu64 ".", item_value);
+            // The session key is used later as a fixed 32-byte ChaCha20-Poly1305-IETF
+            // key (see rtp.c). Reject any other length instead of reading past the end
+            // of a short key on every packet decrypt.
+            if (item_value != 32) {
+              warn("Connection %d: SETUP \"shk\" session key length is %" PRIu64
+                   ", not 32 bytes; ignoring it.",
+                   conn->connection_number, item_value);
+              if (conn->session_key != NULL) {
+                free(conn->session_key);
+                conn->session_key = NULL;
+              }
+            }
+          } else {
+            warn("No session key (shk) property in setup! This is fatal!");
+            // This doesn't work right now. Not sure how to proceed.
+            //debug(1, "shared secret length is %zu.", conn->pair_setup_result->shared_secret_len);
+            //unsigned char *zeroSessionKey = calloc(conn->pair_setup_result->shared_secret_len, 1);
+            // memcpy(zeroSessionKey, conn->pair_setup_result->shared_secret, 32);
+            //conn->session_key = zeroSessionKey;
+          }
+    
+          // get the compression type
+          // this seems to be static -- a stream's encoding can change dynamically, it seems
+          item = plist_dict_get_item(stream0, "ct"); // compression type
+          if (item != NULL) {
+            plist_get_uint_val(item, &item_value);
+            conn->compressionType = item_value;
+            // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
+          } else {
+            debug(1, "No compression type (ct) property found in setup.");
+          }
+    
+          // get the max frames per packet
+          item = plist_dict_get_item(stream0, "spf"); // samples per frame (?)
+          if (item != NULL) {
+            plist_get_uint_val(item, &item_value);
+            // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
+            debug(3, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".", item_value);
+            conn->frames_per_packet = item_value;
+          } else {
+            warn("No frames per packet (spf) property found in setup!");
+          }
+    
+          // bind a new UDP port and get a socket
+          conn->local_ap2_control_port = 0; // any port
+          err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
+                                     conn->self_scope_id, &conn->local_ap2_control_port,
+                                     &conn->ap2_control_socket);
+          if (err) {
+            die("Error %d: could not find a UDP port to use as an ap2_control port", err);
+          }
+          debug(2, "Connection %d: UDP control port opened: %u.", conn->connection_number,
+                conn->local_ap2_control_port);
+    
+          named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
+                               (void *)conn, "ap2_cn_%d", conn->connection_number);
+          conn->rtp_ap2_control_thread_started = 1;
+    
+          // get the DACP-ID and Active Remote for remote control stuff
+    
+          char *ar = msg_get_header(req, "Active-Remote");
+          if (ar) {
+            debug(3, "Connection %d: SETUP AP2 -- Active-Remote string seen: \"%s\".",
+                  conn->connection_number, ar);
+            // get the active remote
+            if (conn->dacp_active_remote) // this is in case SETUP was previously called
+              free(conn->dacp_active_remote);
+            conn->dacp_active_remote = strdup(ar);
+    #ifdef CONFIG_METADATA
+            send_metadata('ssnc', 'acre', ar, strlen(ar), req, 1);
+    #endif
+          } else {
+            debug(2, "Connection %d: SETUP AP2 no Active-Remote information in the the SETUP Record.",
+                  conn->connection_number);
+            if (conn->dacp_active_remote) { // this is in case SETUP was previously called
+              free(conn->dacp_active_remote);
+              conn->dacp_active_remote = NULL;
+            }
+          }
+    
+          ar = msg_get_header(req, "DACP-ID");
+          if (ar) {
+            debug(3, "Connection %d: SETUP AP2 -- DACP-ID string seen: \"%s\".",
+                  conn->connection_number, ar);
+            if (conn->dacp_id) // this is in case SETUP was previously called
+              free(conn->dacp_id);
+            conn->dacp_id = strdup(ar);
+    #ifdef CONFIG_METADATA
+            send_metadata('ssnc', 'daid', ar, strlen(ar), req, 1);
+    #endif
+          } else {
+            debug(2, "Connection %d: SETUP AP2 doesn't include DACP-ID string information.",
+                  conn->connection_number);
+            if (conn->dacp_id) { // this is in case SETUP was previously called
+              free(conn->dacp_id);
+              conn->dacp_id = NULL;
+            }
+          }
+    
+          // now, get the type of the stream.
+          item = plist_dict_get_item(stream0, "type");
+          item_value = 0;
+          plist_get_uint_val(item, &item_value);
+          conn->type = item_value;
+          switch (item_value) {
+          case 96: {
+            debug(4, "Connection %d. AP2 Realtime Audio Stream SETUP.", conn->connection_number);
+            debug_log_rtsp_message(4, "AP2 Realtime Audio Stream SETUP incoming message:", req);
+    
+            conn->stream.type = ast_apple_lossless;
+            conn->airplay_stream_type = realtime_stream;
+            // get the sample rate
+            item = plist_dict_get_item(stream0, "sr"); // sample rate
+            if (item != NULL) {
+              plist_get_uint_val(item, &item_value);
+              // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
+              conn->input_rate = item_value;
+              debug(4, "Set conn->input_rate: %u.", conn->input_rate);
+            } else {
+              debug(1, "Connection %d. No sample rate (sr) property found in setup.",
+                    conn->connection_number);
+            }
+    
+            item = plist_dict_get_item(stream0, "spf"); // samples per frame
+            if (item != NULL) {
+              plist_get_uint_val(item, &item_value);
+              conn->frames_per_packet = item_value;
+              debug(4, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
+            } else {
+              debug(1, "Connection %d. No samples per frame (spf) property found in setup.",
+                    conn->connection_number);
+            }
+    
+            // bind a new UDP port and get a socket
+            conn->local_realtime_audio_port = 0; // any port
+            err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
+                                       conn->self_scope_id, &conn->local_realtime_audio_port,
+                                       &conn->realtime_audio_socket);
+            if (err) {
+              die("Error %d: could not find a UDP port to use as a realtime_audio port", err);
+            }
+            debug(2, "Connection %d: UDP realtime audio port opened: %u.", conn->connection_number,
+                  conn->local_realtime_audio_port);
+    
+            named_pthread_create(&conn->rtp_realtime_audio_thread, NULL, &rtp_realtime_audio_receiver,
+                                 (void *)conn, "ap2_ra_%d", conn->connection_number);
+            plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
+            plist_dict_set_item(stream0dict, "dataPort",
+                                plist_new_uint(conn->local_realtime_audio_port));
+    
+            debug(2, "Realtime Stream Play");
+            activity_monitor_signify_activity(1);
+            player_play(conn);
+    
+            conn->rtp_running = 1; // hack!
+          } break;
+          case 103: {
+            debug_log_rtsp_message(3, "Buffered Audio Stream SETUP incoming message", req);
+            conn->airplay_stream_type = buffered_stream;
+    
+            // get the audio format code
+            item = plist_dict_get_item(stream0, "audioFormat"); // audio format
+            if (item != NULL) {
+              plist_get_uint_val(item, &conn->audio_format);
+              // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
+              // seems to be only the initial format -- it seems as if it can change dynamically
+            } else {
+              debug(1, "No audio format (audioFormat) property found in setup.");
+            }
+    
+            // bind a new TCP port and get a socket
+            conn->local_buffered_audio_port = 0; // any port
+            err = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family, conn->self_ip_string,
+                                       conn->self_scope_id, &conn->local_buffered_audio_port,
+                                       &conn->buffered_audio_socket);
+            if (err) {
+              die("SETUP on Connection %d: Error %d: could not find a TCP port to use as a "
+                  "buffered_audio port",
+                  conn->connection_number, err);
+            }
+    
+            listen(conn->buffered_audio_socket, 128); // ensure it's open before telling the client
+    
+            debug(2, "Connection %d: TCP Buffered Audio port opened: %u.", conn->connection_number,
+                  conn->local_buffered_audio_port);
+    
+            activity_monitor_signify_activity(1);
+    
+            // debug(1, "Connection %d: create rtp_buffered_audio_thread", conn->connection_number);
+    
+            named_pthread_create_with_priority(&conn->rtp_buffered_audio_thread, 2,
+                                               &rtp_buffered_audio_processor, (void *)conn, "ap2_ba_%d",
+                                               conn->connection_number);
+    
+            plist_dict_set_item(stream0dict, "type", plist_new_uint(103));
+            plist_dict_set_item(stream0dict, "dataPort",
+                                plist_new_uint(conn->local_buffered_audio_port));
+            plist_dict_set_item(stream0dict, "audioBufferSize",
+                                plist_new_uint(conn->ap2_audio_buffer_size));
+    
+            // this should be cancelled by an activity_monitor_signify_activity(1)
+            // call in the SETRATEANCHORI handler, which should come up right away
+            activity_monitor_signify_activity(0);
+            player_play(conn);
+            conn->rtp_running = 1; // hack!
+          } break;
+          case 130: {
+            debug(1, "Remote Control Setup Received on a PTP connection.");
+            debug_log_rtsp_message(2, "Incoming message", req);
+          } break;
+          default:
+            debug(1, "SETUP on Connection %d: Unhandled stream type %" PRIu64 ".",
+                  conn->connection_number, item_value);
+            debug_log_rtsp_message(1, "Unhandled stream type incoming message", req);
+          }
+    
+          plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
+    
+          plist_array_append_item(streams_array, stream0dict);
+          plist_dict_set_item(setupResponsePlist, "streams", streams_array);
+    
+          // since the GID from the client has been acquired, update the airplay service records.
+          debug(2, "Connection %d: SETUP mdns_update_service_records on %s.", conn->connection_number,
+                get_category_string(conn->airplay_stream_category));
+          mdns_update_service_records(conn);
+          
+  #ifdef CONFIG_METADATA
+          publish_ap2_client_identity(conn);
+  #endif
+          resp->respcode = 200;
+        } else {
+          debug(1, "SETUP on Connection %d: streams SETUP received, but this connection does not have "
+                   "the play lock.",
+                conn->connection_number);
+          resp->respcode = 453;
+        }
+      } else if (conn->airplay_stream_category == remote_control_stream) {
+        debug(3, "Connection %d (RC): SETUP: Remote Control Only with stream received from %s.",
+              conn->connection_number, conn->client_ip_string);
+        debug_log_rtsp_message(3, "Remote Control Stream SETUP incoming message", req);
+  
+        plist_t seed_item = NULL;
+        // the data port and listener thread may already have been set up
+        // if so, the local_data_port will be non-zero
+  
+        if (conn->local_data_port == 0) {
+          // set up data channel ciphering
+          plist_t dict = plist_array_get_item(streams, 0);
+          if (dict != NULL) {
+            // get the seed that becomes the suffix for the salt
+            seed_item = plist_dict_get_item(dict, "seed"); // session key
+            uint64_t seed = 0;
+            if (seed_item != NULL) {
+              plist_get_uint_val(seed_item, &seed);
+              char salt_suffix[256] = "";
+              snprintf(salt_suffix, sizeof(salt_suffix), "%" PRIu64 "", seed);
+              conn->ap2_pairing_context.data_cipher_bundle.cipher_ctx =
+                  pair_cipher_new(PAIR_SERVER_HOMEKIT, 5, conn->pair_setup_result->shared_secret,
+                                  conn->pair_setup_result->shared_secret_len,
+                                  salt_suffix); // last argument is the (possible) dynamic salt suffix
+              if (conn->ap2_pairing_context.data_cipher_bundle.cipher_ctx != NULL) {
+                conn->ap2_pairing_context.data_cipher_bundle.description = strdup("DataStream");
+                // get a port to use as an data port
+                // bind a new TCP port and get a socket
+                conn->local_data_port = 0; // any port
+                int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
+                                                conn->self_ip_string, conn->self_scope_id,
+                                                &conn->local_data_port, &conn->data_socket);
+                if (lerr) {
+                  die("SETUP on Connection %d (RC): Error %d: could not find a TCP port to use as a "
+                      "data "
+                      "port",
+                      conn->connection_number, lerr);
+                }
+                listen(conn->data_socket,
+                       128); // open port for listening before telling the client about it!
+  
+                debug(2, "Connection %d SETUP (RC): TCP Remote Control data port opened: %u.",
+                      conn->connection_number, conn->local_data_port);
+              } else {
+                debug(1, "Connection %d: SETUP: Error setting up rtsp data channel ciphering.",
+                      conn->connection_number);
+              }
+            } else {
+              debug(3, "Connection %d: SETUP: No data channel encryption salt seed found.",
+                    conn->connection_number);
+            }
+          } else {
+            debug(1, "Connection %d: SETUP: Could not find the streams array",
+                  conn->connection_number);
+          }
+        } else {
+          debug(1, "Connection %d SETUP (RC): data port already allocated.", conn->connection_number);
+        }
+        plist_t coreResponseDict = plist_new_dict();
+  #ifdef CONFIG_MRP_RELAY
+        // a controller can set up more than one data channel, and each is a MediaRemote session of
+        // its own, so give each its own stream ID
+        conn->rc_stream_count++;
+        plist_dict_set_item(coreResponseDict, "streamID", plist_new_uint(conn->rc_stream_count));
+  #else
+        plist_dict_set_item(coreResponseDict, "streamID", plist_new_uint(1));
+  #endif
+        plist_dict_set_item(coreResponseDict, "type", plist_new_uint(130));
+        if (seed_item != NULL)
+          plist_dict_set_item(coreResponseDict, "dataPort", plist_new_uint(conn->local_data_port));
+  
+        plist_t coreResponseArray = plist_new_array();
+        plist_array_append_item(coreResponseArray, coreResponseDict);
+        plist_dict_set_item(setupResponsePlist, "streams", coreResponseArray);
+  
+        resp->respcode = 200;
+      } else {
+        debug(1, "Connection %d: SETUP: Stream received but no airplay category set. Nothing done.",
+              conn->connection_number);
+      }
+      if (resp->respcode == 200) {
+        conn->connection_state = connection_phase_two_setup_done;
+      } else {
+        debug(1, "SETUP on Connection %d: second phase failed. The connection will be closed.",conn->connection_number);      
+      }
+    } else {
+      debug(1, "SETUP on Connection %d: unexpected second phase. The connection will be closed.",conn->connection_number);
+    } 
   }
 
   if (resp->respcode == 200) {
@@ -3450,262 +3635,271 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
   // debug(1, "Connection %d: ANNOUNCE %s Content-Length %d", conn->connection_number,
   //       req->path, req->contentlength);
   // debug_log_rtsp_message_conn(conn, 1, "ANNOUNCE", req);
+  // ensure that the connection is uninitialised
+  if (conn->connection_state == connection_setup_not_done) {
 #ifdef CONFIG_AIRPLAY_2
-  conn->airplay_stream_category = classic_airplay_stream; // already set in Classic AirPlay build
-  play_lock_r get_play_status = get_play_lock(
-      conn, 1); // always allow interruption in the Classic-AirPlay-in-AirPlay-2 mode (?)
+    conn->airplay_stream_category = classic_airplay_stream; // already set in Classic AirPlay build
+    play_lock_r get_play_status = get_play_lock(
+        conn, 1); // always allow interruption in the Classic-AirPlay-in-AirPlay-2 mode (?)
 #else
-  play_lock_r get_play_status = get_play_lock(conn, config.allow_session_interruption);
+    play_lock_r get_play_status = get_play_lock(conn, config.allow_session_interruption);
 #endif
   if (get_play_status != play_lock_aquisition_failed) {
 
-    // this has already been checked for in Classic Airplay and would be play_lock_already_acquired
-    // here. if this new session did not break in, then it's okay to reset the next UDP ports to the
-    // start of the range
+    // in Classic AirPlay, if session interruption is not allowed, the play lock was taken when the
+    // connection was accepted, so this is play_lock_already_acquired. If it is allowed, the play
+    // lock is acquired here -- by breaking in if another session is in progress. if this new
+    // session did not break in, then it's okay to reset the next UDP ports to the start of the
+    // range
     if (get_play_status ==
         play_lock_acquired_without_breaking_in) { // if it's safe to re-use original UDP ports
       resetFreeUDPPort();
     }
 
     /*
-    {
-      char *cp = req->content;
-      int cp_left = req->contentlength;
-      while (cp_left > 1) {
-        if (strlen(cp) != 0)
-          debug(1,">>>>>> %s", cp);
-        cp += strlen(cp) + 1;
-        cp_left -= strlen(cp) + 1;
-      }
-    }
-    */
-
-#ifdef CONFIG_AIRPLAY_2
-    // In AirPlay 2, an ANNOUNCE signifies the start of an AirPlay 1 session.
-    debug(4, "Connection %d: %s connection from %s:%u to self at %s:%u.", conn->connection_number,
-          get_category_string(conn->airplay_stream_category), conn->client_ip_string,
-          conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
-    conn->airplay_type = ap_1;
-    conn->timing_type = ts_ntp;
-    conn->type = 96; // this is the AirPlay 2 code for Realtime Audio -- not sure it's right
-#endif
-
-#ifdef CONFIG_METADATA
-    send_ssnc_metadata('conn', conn->client_ip_string, strlen(conn->client_ip_string), 1);
-    send_ssnc_metadata('clip', conn->client_ip_string, strlen(conn->client_ip_string), 1);
-    send_ssnc_metadata('svip', conn->self_ip_string, strlen(conn->self_ip_string), 1);
-#endif
-
-    conn->stream.type = ast_unknown;
-    resp->respcode = 200; // presumed OK
-    char *pssid = NULL;
-    char *paesiv = NULL;
-    char *prsaaeskey = NULL;
-    char *pfmtp = NULL;
-    char *pminlatency = NULL;
-    char *pmaxlatency = NULL;
-    //    char *pAudioMediaInfo = NULL;
-    char *pUncompressedCDAudio = NULL;
-    char *cp = req->content;
-    int cp_left = req->contentlength;
-    char *next;
-    while (cp_left && cp) {
-      next = nextline(cp, cp_left);
-      cp_left -= next - cp;
-
-      if (!strncmp(cp, "a=rtpmap:96 L16/44100/2", strlen("a=rtpmap:96 L16/44100/2")))
-        pUncompressedCDAudio = cp + strlen("a=rtpmap:96 L16/44100/2");
-
-      //      if (!strncmp(cp, "m=audio", strlen("m=audio")))
-      //        pAudioMediaInfo = cp + strlen("m=audio");
-
-      if (!strncmp(cp, "o=iTunes", strlen("o=iTunes")))
-        pssid = cp + strlen("o=iTunes");
-
-      if (!strncmp(cp, "a=fmtp:", strlen("a=fmtp:")))
-        pfmtp = cp + strlen("a=fmtp:");
-
-      if (!strncmp(cp, "a=aesiv:", strlen("a=aesiv:")))
-        paesiv = cp + strlen("a=aesiv:");
-
-      if (!strncmp(cp, "a=rsaaeskey:", strlen("a=rsaaeskey:")))
-        prsaaeskey = cp + strlen("a=rsaaeskey:");
-
-      if (!strncmp(cp, "a=min-latency:", strlen("a=min-latency:")))
-        pminlatency = cp + strlen("a=min-latency:");
-
-      if (!strncmp(cp, "a=max-latency:", strlen("a=max-latency:")))
-        pmaxlatency = cp + strlen("a=max-latency:");
-
-      cp = next;
-    }
-
-    if (pUncompressedCDAudio) {
-      debug(2, "An uncompressed PCM stream has been detected.");
-      conn->stream.type = ast_uncompressed;
-      conn->frames_per_packet = 352; // number of audio frames per packet.
-      debug(2, "Set conn->input_rate: 44100");
-      conn->input_rate = 44100;
-      conn->input_num_channels = 2;
-      conn->input_bit_depth = 16;
-      conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
-
-      /*
-      int y = strlen(pAudioMediaInfo);
-      if (y > 0) {
-        char obf[4096];
-        if (y > 4096)
-          y = 4096;
-        char *p = pAudioMediaInfo;
-        char *obfp = obf;
-        int obfc;
-        for (obfc = 0; obfc < y; obfc++) {
-          snprintf(obfp, 3, "%02X", (unsigned int)*p);
-          p++;
-          obfp += 2;
-        };
-        *obfp = 0;
-        debug(1, "AudioMediaInfo: \"%s\".", obf);
+      {
+        char *cp = req->content;
+        int cp_left = req->contentlength;
+        while (cp_left > 1) {
+          if (strlen(cp) != 0)
+            debug(1,">>>>>> %s", cp);
+          cp += strlen(cp) + 1;
+          cp_left -= strlen(cp) + 1;
+        }
       }
       */
-    }
-
-    if (pssid) {
-      uint32_t ssid = uatoi(pssid);
-      debug(3, "Synchronisation Source Identifier: %08X,%u", ssid, ssid);
-    }
-
-    if (pminlatency) {
-      conn->minimum_latency = atoi(pminlatency);
-      debug(3, "Minimum latency %d specified", conn->minimum_latency);
-    }
-
-    if (pmaxlatency) {
-      conn->maximum_latency = atoi(pmaxlatency);
-      debug(3, "Maximum latency %d specified", conn->maximum_latency);
-    }
-
-    if ((paesiv == NULL) && (prsaaeskey == NULL)) {
-      // debug(1,"Connection %d: unencrypted session requested?", conn->connection_number);
-      conn->stream.encrypted = 0;
-    } else if ((paesiv != NULL) && (prsaaeskey != NULL)) {
-      conn->stream.encrypted = 1;
-      // debug(1,"Connection %d: encrypted session requested", conn->connection_number);
-    } else {
-      warn("Invalid Announce message -- missing paesiv or prsaaeskey.");
-      resp->respcode = 456; // 456 - Header Field Not Valid for Resource
-      // goto out;
-    }
-    if (conn->stream.encrypted) {
-      int len, keylen;
-      uint8_t *aesiv = base64_dec(paesiv, &len);
-      if (len == 16) {
-        memcpy(conn->stream.aesiv, aesiv, 16);
-      } else {
-        resp->respcode = 456; // 456 - Header Field Not Valid for Resource
-        warn("client announced aeskey of %d bytes, wanted 16", len);
+  
+  #ifdef CONFIG_AIRPLAY_2
+      // In AirPlay 2, an ANNOUNCE signifies the start of an AirPlay 1 session.
+      debug(4, "Connection %d: %s connection from %s:%u to self at %s:%u.", conn->connection_number,
+            get_category_string(conn->airplay_stream_category), conn->client_ip_string,
+            conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
+      conn->airplay_type = ap_1;
+      conn->timing_type = ts_ntp;
+      conn->type = 96; // this is the AirPlay 2 code for Realtime Audio -- not sure it's right
+  #endif
+  
+  #ifdef CONFIG_METADATA
+      send_ssnc_metadata('conn', conn->client_ip_string, strlen(conn->client_ip_string), 1);
+      send_ssnc_metadata('clip', conn->client_ip_string, strlen(conn->client_ip_string), 1);
+      send_ssnc_metadata('svip', conn->self_ip_string, strlen(conn->self_ip_string), 1);
+  #endif
+  
+      conn->stream.type = ast_unknown;
+      resp->respcode = 200; // presumed OK
+      char *pssid = NULL;
+      char *paesiv = NULL;
+      char *prsaaeskey = NULL;
+      char *pfmtp = NULL;
+      char *pminlatency = NULL;
+      char *pmaxlatency = NULL;
+      //    char *pAudioMediaInfo = NULL;
+      char *pUncompressedCDAudio = NULL;
+      char *cp = req->content;
+      int cp_left = req->contentlength;
+      char *next;
+      while (cp_left && cp) {
+        next = nextline(cp, cp_left);
+        cp_left -= next - cp;
+  
+        if (!strncmp(cp, "a=rtpmap:96 L16/44100/2", strlen("a=rtpmap:96 L16/44100/2")))
+          pUncompressedCDAudio = cp + strlen("a=rtpmap:96 L16/44100/2");
+  
+        //      if (!strncmp(cp, "m=audio", strlen("m=audio")))
+        //        pAudioMediaInfo = cp + strlen("m=audio");
+  
+        if (!strncmp(cp, "o=iTunes", strlen("o=iTunes")))
+          pssid = cp + strlen("o=iTunes");
+  
+        if (!strncmp(cp, "a=fmtp:", strlen("a=fmtp:")))
+          pfmtp = cp + strlen("a=fmtp:");
+  
+        if (!strncmp(cp, "a=aesiv:", strlen("a=aesiv:")))
+          paesiv = cp + strlen("a=aesiv:");
+  
+        if (!strncmp(cp, "a=rsaaeskey:", strlen("a=rsaaeskey:")))
+          prsaaeskey = cp + strlen("a=rsaaeskey:");
+  
+        if (!strncmp(cp, "a=min-latency:", strlen("a=min-latency:")))
+          pminlatency = cp + strlen("a=min-latency:");
+  
+        if (!strncmp(cp, "a=max-latency:", strlen("a=max-latency:")))
+          pmaxlatency = cp + strlen("a=max-latency:");
+  
+        cp = next;
       }
-      free(aesiv);
-
-      uint8_t *rsaaeskey = base64_dec(prsaaeskey, &len);
-      uint8_t *aeskey = rsa_apply(rsaaeskey, len, &keylen, RSA_MODE_KEY);
-      free(rsaaeskey);
-      if (keylen == 16) {
-        memcpy(conn->stream.aeskey, aeskey, 16);
-      } else {
-        resp->respcode = 456; // 456 - Header Field Not Valid for Resource
-        warn("client announced rsaaeskey of %d bytes, wanted 16", keylen);
-      }
-      free(aeskey);
-    }
-
-    // an fmtp line can accompany an L16 rtpmap (pyatv, and so Home Assistant, sends both),
-    // so only treat the stream as ALAC if it wasn't already identified as uncompressed PCM
-    if ((pfmtp) && (pUncompressedCDAudio == NULL)) {
-      conn->stream.type = ast_apple_lossless;
-      debug(3, "An ALAC stream has been detected.");
-
-      // Set reasonable connection defaults
-      conn->stream.fmtp[0] = 96;
-      conn->stream.fmtp[1] = 352;
-      conn->stream.fmtp[2] = 0;
-      conn->stream.fmtp[3] = 16;
-      conn->stream.fmtp[4] = 40;
-      conn->stream.fmtp[5] = 10;
-      conn->stream.fmtp[6] = 14;
-      conn->stream.fmtp[7] = 2;
-      conn->stream.fmtp[8] = 255;
-      conn->stream.fmtp[9] = 0;
-      conn->stream.fmtp[10] = 0;
-      conn->stream.fmtp[11] = 44100;
-
-      unsigned int i = 0;
-      unsigned int max_param = sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]);
-      char *found;
-      while ((found = strsep(&pfmtp, " \t")) != NULL && i < max_param) {
-        conn->stream.fmtp[i++] = atoi(found);
-      }
-      // here we should check the sanity of the fmtp values
-      // for (i = 0; i < sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]); i++)
-      //  debug(1,"  fmtp[%2d] is: %10d",i,conn->stream.fmtp[i]);
-
-      // set the parameters of the player (as distinct from the parameters of the decoder -- that's
-      // done later).
-      conn->frames_per_packet = conn->stream.fmtp[1]; // number of audio frames per packet.
-      conn->input_rate = conn->stream.fmtp[11];
-      debug(2, "Set conn->input_rate: %u.", conn->input_rate);
-      conn->input_num_channels = conn->stream.fmtp[7];
-      conn->input_bit_depth = conn->stream.fmtp[3];
-      conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
-    }
-
-    if ((resp->respcode == 200) && (conn->stream.type != ast_unknown)) {
-      char *hdr = msg_get_header(req, "X-Apple-Client-Name");
-      if (hdr) {
-        debug(1, "Play connection from device named \"%s\" on RTSP conversation thread %d.", hdr,
-              conn->connection_number);
-#ifdef CONFIG_METADATA
-        send_metadata('ssnc', 'snam', hdr, strlen(hdr), req, 1);
-#endif
-      }
-      hdr = msg_get_header(req, "User-Agent");
-      if (hdr) {
-        conn->UserAgent = strdup(hdr);
-        debug(2, "Play connection from user agent \"%s\" on RTSP conversation thread %d.", hdr,
-              conn->connection_number);
-        // if the user agent is AirPlay and has a version number of 353 or less (from iOS 11.1,2)
-        // use the older way of calculating the latency
-
-        char *p = strstr(hdr, "AirPlay");
-        if (p) {
-          p = strchr(p, '/');
-          if (p) {
-            conn->AirPlayVersion = atoi(p + 1);
-            debug(2, "AirPlay version %d detected.", conn->AirPlayVersion);
-          }
+  
+      if (pUncompressedCDAudio) {
+        debug(2, "An uncompressed PCM stream has been detected.");
+        conn->stream.type = ast_uncompressed;
+        conn->frames_per_packet = 352; // number of audio frames per packet.
+        debug(2, "Set conn->input_rate: 44100");
+        conn->input_rate = 44100;
+        conn->input_num_channels = 2;
+        conn->input_bit_depth = 16;
+        conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
+  
+        /*
+        int y = strlen(pAudioMediaInfo);
+        if (y > 0) {
+          char obf[4096];
+          if (y > 4096)
+            y = 4096;
+          char *p = pAudioMediaInfo;
+          char *obfp = obf;
+          int obfc;
+          for (obfc = 0; obfc < y; obfc++) {
+            snprintf(obfp, 3, "%02X", (unsigned int)*p);
+            p++;
+            obfp += 2;
+          };
+          *obfp = 0;
+          debug(1, "AudioMediaInfo: \"%s\".", obf);
         }
-        conn->input_format_is_valid = 1;
-#ifdef CONFIG_METADATA
-        send_metadata('ssnc', 'snua', hdr, strlen(hdr), req, 1);
-#endif
+        */
       }
+  
+      if (pssid) {
+        uint32_t ssid = uatoi(pssid);
+        debug(3, "Synchronisation Source Identifier: %08X,%u", ssid, ssid);
+      }
+  
+      if (pminlatency) {
+        conn->minimum_latency = atoi(pminlatency);
+        debug(3, "Minimum latency %d specified", conn->minimum_latency);
+      }
+  
+      if (pmaxlatency) {
+        conn->maximum_latency = atoi(pmaxlatency);
+        debug(3, "Maximum latency %d specified", conn->maximum_latency);
+      }
+  
+      if ((paesiv == NULL) && (prsaaeskey == NULL)) {
+        // debug(1,"Connection %d: unencrypted session requested?", conn->connection_number);
+        conn->stream.encrypted = 0;
+      } else if ((paesiv != NULL) && (prsaaeskey != NULL)) {
+        conn->stream.encrypted = 1;
+        // debug(1,"Connection %d: encrypted session requested", conn->connection_number);
+      } else {
+        warn("Invalid Announce message -- missing paesiv or prsaaeskey.");
+        resp->respcode = 456; // 456 - Header Field Not Valid for Resource
+        // goto out;
+      }
+      if (conn->stream.encrypted) {
+        int len, keylen;
+        uint8_t *aesiv = base64_dec(paesiv, &len);
+        if (len == 16) {
+          memcpy(conn->stream.aesiv, aesiv, 16);
+        } else {
+          resp->respcode = 456; // 456 - Header Field Not Valid for Resource
+          warn("client announced aeskey of %d bytes, wanted 16", len);
+        }
+        free(aesiv);
+  
+        uint8_t *rsaaeskey = base64_dec(prsaaeskey, &len);
+        uint8_t *aeskey = rsa_apply(rsaaeskey, len, &keylen, RSA_MODE_KEY);
+        free(rsaaeskey);
+        if (keylen == 16) {
+          memcpy(conn->stream.aeskey, aeskey, 16);
+        } else {
+          resp->respcode = 456; // 456 - Header Field Not Valid for Resource
+          warn("client announced rsaaeskey of %d bytes, wanted 16", keylen);
+        }
+        free(aeskey);
+      }
+  
+      // an fmtp line can accompany an L16 rtpmap (pyatv, and so Home Assistant, sends both),
+      // so only treat the stream as ALAC if it wasn't already identified as uncompressed PCM
+      if ((pfmtp) && (pUncompressedCDAudio == NULL)) {
+        conn->stream.type = ast_apple_lossless;
+        debug(3, "An ALAC stream has been detected.");
+  
+        // Set reasonable connection defaults
+        conn->stream.fmtp[0] = 96;
+        conn->stream.fmtp[1] = 352;
+        conn->stream.fmtp[2] = 0;
+        conn->stream.fmtp[3] = 16;
+        conn->stream.fmtp[4] = 40;
+        conn->stream.fmtp[5] = 10;
+        conn->stream.fmtp[6] = 14;
+        conn->stream.fmtp[7] = 2;
+        conn->stream.fmtp[8] = 255;
+        conn->stream.fmtp[9] = 0;
+        conn->stream.fmtp[10] = 0;
+        conn->stream.fmtp[11] = 44100;
+  
+        unsigned int i = 0;
+        unsigned int max_param = sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]);
+        char *found;
+        while ((found = strsep(&pfmtp, " \t")) != NULL && i < max_param) {
+          conn->stream.fmtp[i++] = atoi(found);
+        }
+        // here we should check the sanity of the fmtp values
+        // for (i = 0; i < sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]); i++)
+        //  debug(1,"  fmtp[%2d] is: %10d",i,conn->stream.fmtp[i]);
+  
+        // set the parameters of the player (as distinct from the parameters of the decoder -- that's
+        // done later).
+        conn->frames_per_packet = conn->stream.fmtp[1]; // number of audio frames per packet.
+        conn->input_rate = conn->stream.fmtp[11];
+        debug(2, "Set conn->input_rate: %u.", conn->input_rate);
+        conn->input_num_channels = conn->stream.fmtp[7];
+        conn->input_bit_depth = conn->stream.fmtp[3];
+        conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
+      }
+  
+      if ((resp->respcode == 200) && (conn->stream.type != ast_unknown)) {
+        char *hdr = msg_get_header(req, "X-Apple-Client-Name");
+        if (hdr) {
+          debug(1, "Play connection from device named \"%s\" on RTSP conversation thread %d.", hdr,
+                conn->connection_number);
+  #ifdef CONFIG_METADATA
+          send_metadata('ssnc', 'snam', hdr, strlen(hdr), req, 1);
+  #endif
+        }
+        hdr = msg_get_header(req, "User-Agent");
+        if (hdr) {
+          conn->UserAgent = strdup(hdr);
+          debug(2, "Play connection from user agent \"%s\" on RTSP conversation thread %d.", hdr,
+                conn->connection_number);
+          // if the user agent is AirPlay and has a version number of 353 or less (from iOS 11.1,2)
+          // use the older way of calculating the latency
+  
+          char *p = strstr(hdr, "AirPlay");
+          if (p) {
+            p = strchr(p, '/');
+            if (p) {
+              conn->AirPlayVersion = atoi(p + 1);
+              debug(2, "AirPlay version %d detected.", conn->AirPlayVersion);
+            }
+          }
+          conn->input_format_is_valid = 1;
+  #ifdef CONFIG_METADATA
+          send_metadata('ssnc', 'snua', hdr, strlen(hdr), req, 1);
+  #endif
+        }
+      } else {
+        warn("Can not process the following ANNOUNCE message:");
+        // print each line of the request content
+        // the problem is that nextline has replace all returns, newlines, etc. by
+        // NULLs
+        char *lcp = req->content;
+        int lcp_left = req->contentlength;
+        while (lcp_left > 1) {
+          if (strlen(lcp) != 0)
+            warn("    %s", lcp);
+          lcp += strlen(lcp) + 1;
+          lcp_left -= strlen(lcp) + 1;
+        }
+      }
+      debug(2, "Connection %d: ANNOUNCE has completed.", conn->connection_number);
     } else {
-      warn("Can not process the following ANNOUNCE message:");
-      // print each line of the request content
-      // the problem is that nextline has replace all returns, newlines, etc. by
-      // NULLs
-      char *lcp = req->content;
-      int lcp_left = req->contentlength;
-      while (lcp_left > 1) {
-        if (strlen(lcp) != 0)
-          warn("    %s", lcp);
-        lcp += strlen(lcp) + 1;
-        lcp_left -= strlen(lcp) + 1;
-      }
+      // can't get the principal_conn
+      resp->respcode = 453;
     }
-    debug(2, "Connection %d: ANNOUNCE has completed.", conn->connection_number);
   } else {
-    // can't get the principal_conn
+    // already set up
+    debug(1, "Connection %d: ANNOUNCE -- a second announce has been received. The connection will be closed.", conn->connection_number);
     resp->respcode = 453;
   }
 }
@@ -4070,6 +4264,12 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     }
 
 #ifdef CONFIG_AIRPLAY_2
+    pthread_mutex_lock(&conn->player_create_delete_mutex);
+    rtp_ap2_control_receiver_stop(conn);
+    pthread_mutex_unlock(&conn->player_create_delete_mutex);
+#ifdef CONFIG_MRP_RELAY
+    mrp_relay_cleanup(conn);
+#endif
     if (conn->session_key) {
       free(conn->session_key);
       conn->session_key = NULL;
@@ -4173,6 +4373,9 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     if (rc)
       debug(1, "Connection %d: error %d destroying flush_mutex.", conn->connection_number, rc);
 #ifdef CONFIG_AIRPLAY_2
+#ifdef CONFIG_MRP_RELAY
+    mrp_relay_cleanup(conn);
+#endif
     rc = pthread_mutex_destroy(&conn->event_sender_mutex);
     if (rc)
       debug(1, "Connection %d: error %d destroying event_sender_mutex.", conn->connection_number,
@@ -4255,14 +4458,12 @@ static void *rtsp_conversation_thread_func(void *pconn) {
       pthread_cleanup_push(msg_cleanup_function, (void *)&resp);
       resp->respcode = 501; // Not Implemented
       int dl = debug_level;
-      // if ((strcmp(req->method, "OPTIONS") == 0) ||
-      //    (strcmp(req->method, "POST") ==
-      //     0)) // the options message is very common, so don't log it until level 3
-      //  dl = 3;
-      debug(dl,
-            "Connection %d: (%s) received an RTSP Packet of type \"%s\":", conn->connection_number,
-            get_category_string(conn->airplay_stream_category), req->method);
-      debug_log_rtsp_message(dl, NULL, req);
+      if ((strcmp(req->method, "OPTIONS") != 0) && (strcmp(req->method, "POST") != 0)) {
+        debug(dl,
+              "Connection %d: (%s) received an RTSP Packet of type \"%s\":", conn->connection_number,
+              get_category_string(conn->airplay_stream_category), req->method);
+        debug_log_rtsp_message(dl, NULL, req);
+      }
 
       apple_challenge(conn->fd, req, resp);
       hdr = msg_get_header(req, "CSeq");
@@ -4331,9 +4532,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
           }
         }
       }
-      debug(dl, "Connection %d: (%s) RTSP response:", conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
-      debug_log_rtsp_message(dl, NULL, resp);
+      if ((strcmp(req->method, "OPTIONS") != 0) && (strcmp(req->method, "POST") != 0)) {
+        debug(dl, "Connection %d: (%s) RTSP response:", conn->connection_number,
+              get_category_string(conn->airplay_stream_category));
+        debug_log_rtsp_message(dl, NULL, resp);
+      }
       // if (conn->stop == 0) {
       int err = msg_write_response(conn, resp);
       if (err) {
@@ -4360,7 +4563,7 @@ static void *rtsp_conversation_thread_func(void *pconn) {
     } else { // if the response is not rtsp_read_request_response_ok
       conn->stop = 1;
       if (reply == rtsp_read_request_response_read_error) {
-        debug(1, "bad packet received.");
+        debug(1, "Connection %d: Bad packet received.", conn->connection_number);
         struct linger so_linger;
         so_linger.l_onoff = 1; // "true"
         so_linger.l_linger = 0;
@@ -4515,19 +4718,9 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         maxfd = sockfd[i];
     }
 
-    char **t1 = txt_records; // ap1 text records
-    char **t2 = NULL;        // possibly two text records
-#ifdef CONFIG_AIRPLAY_2
-    if (config.service_type == APST_airplay2) {
-      // make up a secondary set of text records
-      t2 = secondary_txt_records; // second set of text records in AirPlay 2 only
-    }
-#endif
-    build_bonjour_strings(NULL); // no conn yet
-    // if a thread is created, e.g. Avahi, it'll inherit the name from this thread
-    mdns_register(t1, t2); // note that the dacp thread could still be using the mdns stuff after
-                           // all player threads have been terminated, so mdns_unregister can't be
-                           // in the rtsp_listen_loop cleanup.
+    mdns_register();
+    mdns_update_service_records(NULL);
+
     pthread_setcancelstate(oldState, NULL);
     int acceptfd;
     struct timeval tv;
@@ -4570,7 +4763,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
       pthread_cleanup_push(malloc_cleanup, &conn);
       memset(conn, 0, sizeof(rtsp_conn_info));
       conn->connection_number = RTSP_connection_index++;
-      debug(2, "Connection %d is at: 0x%" PRIxPTR ".", conn->connection_number, (uintptr_t)conn);
+      // debug(2, "Connection %d is at: 0x%" PRIxPTR ".", conn->connection_number, (uintptr_t)conn);
 
       // this means that the OPTIONS string we send before getting an ANNOUNCE is for AirPlay 2
 #ifdef CONFIG_AIRPLAY_2
@@ -4709,7 +4902,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
           inet_ntop(conn->connection_ip_family, self_addr, conn->self_ip_string,
                     sizeof(conn->self_ip_string));
 
-          debug(2, "Connection %d: New connection from %s:%u to self at %s:%u.",
+          debug(3, "Connection %d: New connection from %s:%u to self at %s:%u.",
                 conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
                 conn->self_ip_string, conn->self_rtsp_port);
           conn->connection_start_time = get_absolute_time_in_ns();
@@ -4728,12 +4921,15 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         }
 
 #ifndef CONFIG_AIRPLAY_2
-        // in Classic AirPlay, since we know (by getting here) that interruptions are allowed, grab
-        // the principal conn
-        if (get_play_lock(conn, config.allow_session_interruption) ==
-            play_lock_acquired_without_breaking_in) {
-          // now, if this new session did not break in, then it's okay to reset the next UDP ports
-          // to the start of the range
+        // in Classic AirPlay, if session interruption is not allowed, then (by getting here) we
+        // know that nobody has the principal conn, so grab it now: any other connection will be
+        // refused straight away. If session interruption is allowed, don't take it here at all:
+        // it is acquired -- by breaking in if necessary -- when an ANNOUNCE is handled. That way,
+        // a connection that never sends an ANNOUNCE -- e.g. a sender just checking that the port
+        // is open -- can neither terminate a session nor hold the player.
+        if ((config.allow_session_interruption == 0) &&
+            (get_play_lock(conn, 0) == play_lock_acquired_without_breaking_in)) {
+          // it's okay to reset the next UDP ports to the start of the range
           resetFreeUDPPort();
         }
 #endif

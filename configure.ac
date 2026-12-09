@@ -1,7 +1,7 @@
 # Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.50])
-AC_INIT([shairport-sync], [5.6.3], [4265913+mikebrady@users.noreply.github.com])
+AC_INIT([shairport-sync], [5.8], [4265913+mikebrady@users.noreply.github.com])
 : ${CFLAGS="-O3"}
 : ${CXXFLAGS="-O3"}
 AM_INIT_AUTOMAKE([subdir-objects])
@@ -97,6 +97,12 @@ if test "x$with_pipe" = "xyes" ; then
   AC_DEFINE([CONFIG_PIPE], 1, [Include an audio backend to output to a unix pipe.])
 fi
 AM_CONDITIONAL([USE_PIPE], [test "x$with_pipe" = "xyes" ])
+
+AC_ARG_WITH([blockaudio],[AS_HELP_STRING([--with-blockaudio],[build the blockaudio backend, which writes timed blocks of audio to a unix pipe])])
+if test "x$with_blockaudio" = "xyes" ; then
+  AC_DEFINE([CONFIG_BLOCKAUDIO], 1, [Include an audio backend to output timed blocks of audio to a unix pipe.])
+fi
+AM_CONDITIONAL([USE_BLOCKAUDIO], [test "x$with_blockaudio" = "xyes" ])
 
 # Check to see if we should include the System V initscript
 
@@ -392,6 +398,14 @@ AM_CONDITIONAL([USE_MQTT], [test "x$with_mqtt_client" = "xyes"])
 if test "x$with_mqtt_client" = "xyes" && test "x$with_avahi" != "xyes" ; then
   AC_MSG_WARN([MQTT needs Avahi for remote control functionality. With the current configuration settings, only metadata publishing will be supported.])
 fi
+
+# Look for the MediaRemote relay flag.
+AC_ARG_WITH(mrp-relay, [AS_HELP_STRING([--with-mrp-relay],[include the MediaRemote relay, so that iPhones, iPads and Macs can show now-playing information and controls for Shairport Sync (AirPlay 2 only, experimental)])])
+if test "x$with_mrp_relay" = "xyes" ; then
+  AS_IF([test "x$with_airplay_2" != "xyes"], [AC_MSG_ERROR([--with-mrp-relay requires --with-airplay-2.])])
+  AC_DEFINE([CONFIG_MRP_RELAY], 1, [Include the MediaRemote relay.])
+fi
+AM_CONDITIONAL([USE_MRP_RELAY], [test "x$with_mrp_relay" = "xyes"])
 
 if test "x$with_mpris_interface" = "xyes" || test "x$with_dbus_interface" = "xyes" || test "x$with_mqtt_client" = "xyes" ; then
   REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT=1

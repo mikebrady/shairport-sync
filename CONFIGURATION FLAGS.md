@@ -17,6 +17,15 @@ _AirPlay_ (without the "2", aka "classic AirPlay" or "AirPlay 1") is an older ve
 
 To build Shairport Sync for AirPlay 2, include the `--with-airplay-2` option in the `./configure ...` options. You will also have to include extra libraries. Omitting this option will cause Shairport Sync to be built for the older AirPlay protocol. Include the `--with-ffmpeg` to build for classic AirPlay but using the FFmpeg libraries for decoding and for transcoding. This is recommended for classic AirPlay because it is better maintained and more flexible. Unfortunately, the FFmpeg library is very bulky and so many embedded devices simply don't have space for it.
 
+## MediaRemote Relay
+| Flag |
+| ---- |
+| `--with-mrp-relay` |
+
+Experimental, and for AirPlay 2 only. With this option, iPhones, iPads and Macs that are using the receiver can connect to it for remote control, so that their control panels show the current track, its artwork and the playback and volume controls for Shairport Sync, and use them. It requires `--with-airplay-2`. Without this option, Shairport Sync does not set the "Relay" bit in its status flags and does not act on the MediaRemote messages that remote control connections carry.
+
+Each controller's remote control channel is passed on to the source of the audio, as an AirPort Express does it. The source supplies the track, its artwork, the queue and the playback state, and carries out the controls, so the controller shows what it would show for the source itself. This needs a source that supports relays: an iPhone, iPad or Mac. If you play from another kind of source, such as another AirPlay 2 sender application, the controllers will have little or nothing to show. An iPad or a Mac may open more than one remote control channel on the same connection and treat each as a separate session. Shairport Sync gives each channel its own stream ID. When the source of the audio disconnects, Shairport Sync closes the controllers' connections, and they find it again when something plays.
+
 ## Audio Output
 | Flags |
 | ----- |
@@ -27,6 +36,7 @@ To build Shairport Sync for AirPlay 2, include the `--with-airplay-2` option in 
 | `--with-ao` |
 | `--with-stdout` |
 | `--with-pipe` |
+| `--with-blockaudio` |
 
 Shairport Sync has a number of different "backends" that send audio to an onward destination, e.g. an audio subsystem for output to a Digital to Audio Converter and thence to loudspeakers, or to a pipe for further processing. You can use configuration options to include support for multiple backends at build time and select one of them at runtime.
 
@@ -39,6 +49,7 @@ Here are the audio backend configuration options:
 - `--with-ao` Output to the [libao](https://xiph.org/ao/) system. No synchronisation.
 - `--with-stdout` Include an optional backend module to enable raw audio to be output through standard output (`STDOUT`).
 - `--with-pipe` Include an optional backend module to enable raw audio to be output through a unix pipe.
+- `--with-blockaudio` Include an optional backend module that outputs audio through a unix pipe in blocks, each with a header giving its format and the time at which it should be played. See [Block Audio Output](ADVANCED%20TOPICS/BlockAudio.md).
 
 ### PulseAudio and PipeWire
 If your system uses either PipeWire or PulseAudio as sound servers, Shairport Sync must be started as a user service. This is because the PipeWire or PulseAudio services -- needed by Shairport Sync -- are user services themselves, and they must be running before Shairport Sync starts. That implies that Shairport Sync must be started as a user service.
