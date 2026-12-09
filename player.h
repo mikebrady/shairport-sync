@@ -213,9 +213,8 @@ typedef enum {
 } audio_stream_type;
 
 typedef enum {
-  connection_setup_not_done, // must be zero
-  connection_phase_one_setup_done,
-  connection_phase_two_setup_done,
+  connection_setup_awaiting_initialisation, // must be zero
+  connection_setup_awaiting_stream_setup,
   connection_classic_setup_done
 } connection_setup_state;
 
