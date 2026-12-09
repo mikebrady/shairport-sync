@@ -212,9 +212,9 @@ After=sound.target"
 fi
 
 if [ -n "$AUDIO_OUTPUT_FLAG" ]; then
-    EXEC_START="ExecStart=shairport-sync --log-to-syslog $AUDIO_OUTPUT_FLAG"
+    EXEC_START="ExecStart=shairport-sync $AUDIO_OUTPUT_FLAG"
 else
-    EXEC_START="ExecStart=shairport-sync --log-to-syslog"
+    EXEC_START="ExecStart=shairport-sync"
 fi
 
 SERVICE_CONTENT="$UNIT_SECTION
