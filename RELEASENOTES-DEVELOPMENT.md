@@ -1,3 +1,8 @@
+Version 5.7-dev-148-g54930d7a
+==
+**Small Fix**
+* The obsolete `--log-to-syslog` command-line option has been dropped from the startup script installed by the `user-service-install.sh` convenience script.
+  
 Version 5.7-dev-146-ge09c644e
 ==
 **Bug Fix**
