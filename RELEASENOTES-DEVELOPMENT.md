@@ -1,3 +1,7 @@
+Version 5.8
+==
+This is essentially 5.7-dev-148-g54930d7a.
+
 Version 5.7-dev-148-g54930d7a
 ==
 **Small Fix**
