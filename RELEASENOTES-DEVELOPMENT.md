@@ -1,3 +1,12 @@
+Version 5.8.1
+==
+This is essentially 5.8.1-dev-1-gbedd89d4.
+
+Version 5.8.1-dev-1-gbedd89d4
+==
+**Bug Fix**
+* Fix an over-strict check on incoming `SETUP` messages.
+
 Version 5.8
 ==
 This is essentially 5.7-dev-148-g54930d7a.
