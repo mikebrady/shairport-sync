@@ -17,10 +17,10 @@ Version 5.7-dev-146-ge09c644e
 Version 5.7-dev-141-ga506c9d4
 ==
 **Bug Fix**
-* Fix an uninitialised variable in the `GET/info` handler.
+* Fix an uninitialised variable in the `GET/info` handler. Thanks to [Dread](https://github.com/D7EAD).
 
 **Enhancment**
-* Improve checking of connection sequences.
+* Improve checking of connection sequences. Thanks to [Dread](https://github.com/D7EAD).
 
 Version 5.7-dev-136-g4db1e217
 ==
@@ -48,7 +48,7 @@ Version 5.7-dev-132-gc377d33e
 Version 5.7-dev-127-g20ccd642
 ==
 **Bug Fixes**
-* Limit some buffer allocations to 64k bytes and improve checking of certain size parameters.
+* Limit some buffer allocations to 64k bytes and improve checking of certain size parameters. Thanks to [ira](https://github.com/ira0529) and [maisuma](https://github.com/maisuma).
 
 Version 5.7-dev-123-g81eb692e
 ==
