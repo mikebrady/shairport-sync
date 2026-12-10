@@ -1,3 +1,7 @@
+Version 5.8.2
+==
+This is essentially 5.8.1-dev-4-g69f6778d.
+
 Version 5.8.1-dev-4-g69f6778d
 ==
 **Bug Fix**
