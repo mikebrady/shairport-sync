@@ -1060,6 +1060,7 @@ void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *r
         get_category_string(conn->airplay_stream_category));
   debug_log_rtsp_message_conn(conn, 3, "RECORD (AP2) incoming message", req);
   msg_add_header(resp, "Audio-Latency", "0");
+  conn->ap2_record_received = 1; // the event thread waits for this before asking for a session
   resp->respcode = 200;
 }
 #endif
@@ -2709,6 +2710,21 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
             // the Relay flag (bit 11) will not be set when this connection gets the play lock.
             conn->sender_supports_relay = 0;
+            {
+              // keep what the source says about itself, to describe it to itself in a DEVICE_INFO
+              char **dest[3] = {&conn->ap2_client_model, &conn->ap2_client_os_build,
+                                &conn->ap2_client_session_uuid};
+              const char *key[3] = {"model", "osBuildVersion", "sessionCorrelationUUID"};
+              for (int k = 0; k < 3; k++) {
+                if (*dest[k] != NULL) {
+                  free(*dest[k]);
+                  *dest[k] = NULL;
+                }
+                plist_t item = plist_dict_get_item(messagePlist, key[k]);
+                if (item != NULL && plist_get_node_type(item) == PLIST_STRING)
+                  plist_get_string_val(item, dest[k]);
+              }
+            }
             plist_t senderSupportsRelay = plist_dict_get_item(messagePlist, "senderSupportsRelay");
             if (senderSupportsRelay != NULL) {
               uint8_t value = 0;
@@ -4354,6 +4370,14 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
       free(conn->ap2_client_name);
       conn->ap2_client_name = NULL;
     }
+#ifdef CONFIG_MRP_RELAY
+    free(conn->ap2_client_model);
+    conn->ap2_client_model = NULL;
+    free(conn->ap2_client_os_build);
+    conn->ap2_client_os_build = NULL;
+    free(conn->ap2_client_session_uuid);
+    conn->ap2_client_session_uuid = NULL;
+#endif
 #endif
     // remove flow control and mutexes
     int rc = pthread_mutex_destroy(&conn->volume_control_mutex);

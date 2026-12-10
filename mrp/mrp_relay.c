@@ -49,6 +49,7 @@
 #include "utilities/generate_random_uuid.h"
 #include <plist/plist.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -395,6 +396,263 @@ static uint8_t *pt_extract_data(rtsp_message *req, size_t *length) {
   if (root != NULL)
     plist_free(root);
   return result;
+}
+
+// A minimal protobuf writer, just enough to make the few messages we originate. Everything else
+// is relayed untouched. A buffer that overflows stays marked as bad, and is not sent.
+typedef struct {
+  uint8_t *data;
+  size_t size;
+  size_t used;
+  int bad;
+} pb_buf;
+
+static void pb_raw(pb_buf *b, const void *p, size_t n) {
+  if (b->bad || b->used + n > b->size) {
+    b->bad = 1;
+    return;
+  }
+  memcpy(b->data + b->used, p, n);
+  b->used += n;
+}
+
+static void pb_varint(pb_buf *b, uint64_t v) {
+  uint8_t t[10];
+  size_t n = 0;
+  do {
+    t[n] = (uint8_t)(v & 0x7f);
+    v >>= 7;
+    if (v != 0)
+      t[n] |= 0x80;
+    n++;
+  } while (v != 0);
+  pb_raw(b, t, n);
+}
+
+static void pb_uint(pb_buf *b, unsigned field, uint64_t v) {
+  pb_varint(b, ((uint64_t)field << 3) | 0);
+  pb_varint(b, v);
+}
+
+static void pb_string(pb_buf *b, unsigned field, const char *s) {
+  if (s == NULL)
+    return;
+  size_t n = strlen(s);
+  pb_varint(b, ((uint64_t)field << 3) | 2);
+  pb_varint(b, n);
+  pb_raw(b, s, n);
+}
+
+// A submessage: build it in a buffer of its own, then add it as a field.
+static void pb_message(pb_buf *b, unsigned field, const pb_buf *sub) {
+  if (sub->bad) {
+    b->bad = 1;
+    return;
+  }
+  pb_varint(b, ((uint64_t)field << 3) | 2);
+  pb_varint(b, sub->used);
+  pb_raw(b, sub->data, sub->used);
+}
+
+// Send a protobuf message, with the length in front of it as a varint, as the data of a /command
+// on the given stream of the source's event channel. Unlike send_data_event(), a message that is
+// not accepted does not close the connection: the source is playing audio to us.
+static ssize_t send_framed_to_source(rtsp_conn_info *conn, int stream_id, const pb_buf *msg,
+                                     const char *what) {
+  if (msg->bad) {
+    debug(1, "Connection %d (\"%s\"): MRP: could not build a %s message.", conn->connection_number,
+          mrp_peer_name(conn), what);
+    return -1;
+  }
+  uint8_t framed[1200];
+  pb_buf f = {framed, sizeof(framed), 0, 0};
+  pb_varint(&f, msg->used);
+  pb_raw(&f, msg->data, msg->used);
+  if (f.bad)
+    return -1;
+  plist_t params = plist_new_dict();
+  plist_dict_set_item(params, "data", plist_new_data((const char *)f.data, f.used));
+  plist_t top = plist_new_dict();
+  plist_dict_set_item(top, "params", params);
+  ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
+  plist_free(top);
+  debug(2, "Connection %d (\"%s\"): MRP: sent %s (%zu bytes) to the source on stream %d, result %zd.",
+        conn->connection_number, mrp_peer_name(conn), what, f.used, stream_id, r);
+  return r;
+}
+
+// Put a fresh UUID in a message field.
+static void pb_new_uuid(pb_buf *b, unsigned field) {
+  char *u = generate_random_uuid();
+  pb_string(b, field, u != NULL ? u : "");
+  free(u);
+}
+
+// The MediaRemote ProtocolMessage field numbers we use.
+#define MRP_F_TYPE 1
+#define MRP_F_IDENTIFIER 2
+#define MRP_F_UNIQUE_IDENTIFIER 85
+#define MRP_TYPE_DEVICE_INFO 15
+#define MRP_TYPE_CLIENT_UPDATES_CONFIG 16
+#define MRP_TYPE_SET_CONNECTION_STATE 38
+#define MRP_F_DEVICE_INFO 20
+#define MRP_F_CLIENT_UPDATES_CONFIG 21
+#define MRP_F_SET_CONNECTION_STATE 42
+
+// lastSupportedMessageType (DEVICE_INFO field 8): the highest message type we say we understand.
+// An AirPort Express sent 139 in every DEVICE_INFO to an iPad and a Mac. It is not derived from
+// anything we implement, so it should not be taken to mean more than "as the AirPort Express says".
+#define MRP_LAST_SUPPORTED_MESSAGE_TYPE 139
+
+// Make the DEVICE_INFO an AirPort Express sends to a source: it describes the source itself (its
+// name, model and build, from the source's SETUP), followed by the receiver, as the source sees it.
+//
+// Provenance of the fields, so that nobody has to guess later:
+// - Taken from the source's SETUP: its name (2), model (3, shortened to Mac/iPad/iPhone), OS build
+//   (4), session UUID (32), the model again for non-Macs (39) and the group UUID (26, 42, and in the
+//   receiver block 28).
+// - Constants copied from the DEVICE_INFO messages an AirPort Express sent to an iPad and a Mac in
+//   pyatv atvproxy logs, with the value an iPad got where the iPad and the Mac differed. I do not
+//   know what most of these numeric fields mean. 5, 12, 31 and 43 are app bundle identifiers.
+//   They are here only because the AirPort Express sends them.
+// - deviceClass (21) was 1 for an iPhone, 3 for an iPad and 9 for a Mac in the captures. The iPhone
+//   value is an inference from the iPhone's own DEVICE_INFO, not from an AirPort Express message.
+// - Made up: field 1, which is a random UUID because the SETUP doesn't have one.
+// - Left out because we don't know the values: field 20, which looks like a Bluetooth address,
+//   and field 41. The iPhone accepted the message without them.
+// - The receiver block (28) describes us: our service name and model, 21 as UINT64_MAX as seen,
+//   and the group UUID. It was in the iPad capture only; the Mac capture had no such block as far as
+//   I could tell, and we send it for every kind of source.
+static void mrp_build_device_info(rtsp_conn_info *conn, pb_buf *msg) {
+  const char *model = conn->ap2_client_model != NULL ? conn->ap2_client_model : "";
+  int is_mac = (strncmp(model, "Mac", 3) == 0);
+  int is_ipad = (strncmp(model, "iPad", 4) == 0);
+  const char *short_model = is_mac ? "Mac" : (is_ipad ? "iPad" : "iPhone");
+  // deviceClass as seen: 1 for an iPhone, 3 for an iPad, 9 for a Mac
+  unsigned device_class = is_mac ? 9 : (is_ipad ? 3 : 1);
+  const char *group = conn->airplay_gid; // the group UUID the source gave in SETUP, if any
+
+  uint8_t rx_mem[512];
+  pb_buf rx = {rx_mem, sizeof(rx_mem), 0, 0}; // the receiver
+  pb_string(&rx, 2, config.service_name);
+  pb_string(&rx, 3, config.model != NULL ? config.model : "ShairportSync");
+  pb_uint(&rx, 21, UINT64_MAX);
+  if (group != NULL)
+    pb_string(&rx, 26, group);
+  pb_string(&rx, 39, config.model != NULL ? config.model : "ShairportSync");
+  if (group != NULL)
+    pb_string(&rx, 42, group);
+
+  uint8_t di_mem[1000];
+  pb_buf di = {di_mem, sizeof(di_mem), 0, 0};
+  pb_new_uuid(&di, 1); // an identifier for the source: not in the SETUP, so made up
+  pb_string(&di, 2, conn->ap2_client_name);
+  pb_string(&di, 3, short_model);
+  pb_string(&di, 4, conn->ap2_client_os_build);
+  pb_string(&di, 5, "com.apple.mediaremoted");
+  pb_uint(&di, 7, 1);
+  pb_uint(&di, 8, MRP_LAST_SUPPORTED_MESSAGE_TYPE);
+  pb_uint(&di, 9, 1);
+  if (!is_mac)
+    pb_uint(&di, 10, 1);
+  pb_string(&di, 12, "com.apple.Music");
+  pb_uint(&di, 13, 1);
+  pb_uint(&di, 14, 1);
+  pb_uint(&di, 17, 3);
+  pb_uint(&di, 21, device_class);
+  pb_uint(&di, 22, is_mac ? 0 : 1);
+  pb_uint(&di, 24, 1);
+  if (group != NULL)
+    pb_string(&di, 26, group);
+  pb_message(&di, 28, &rx);
+  pb_uint(&di, 29, 1);
+  pb_uint(&di, 30, 0);
+  pb_string(&di, 31, "com.apple.podcasts");
+  pb_string(&di, 32, conn->ap2_client_session_uuid); // as in an iPhone's own DEVICE_INFO
+  pb_uint(&di, 37, 0);
+  pb_uint(&di, 38, 1);
+  if (!is_mac && conn->ap2_client_model != NULL)
+    pb_string(&di, 39, conn->ap2_client_model);
+  pb_uint(&di, 40, 0);
+  if (group != NULL)
+    pb_string(&di, 42, group);
+  pb_string(&di, 43, is_mac ? "com.apple.iBooksX" : "com.apple.iBooks");
+  pb_uint(&di, 45, 1);
+  pb_uint(&di, 46, 1);
+  pb_uint(&di, 47, 2);
+  pb_uint(&di, 49, 1);
+  pb_uint(&di, 51, 0);
+  pb_uint(&di, 55, 1);
+  pb_uint(&di, 58, 1);
+
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_DEVICE_INFO);
+  pb_new_uuid(msg, MRP_F_IDENTIFIER);
+  pb_message(msg, MRP_F_DEVICE_INFO, &di);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// SET_CONNECTION_STATE, state 2 (connected), exactly as an AirPort Express sends it.
+static void mrp_build_set_connection_state(pb_buf *msg) {
+  uint8_t sub_mem[16];
+  pb_buf sub = {sub_mem, sizeof(sub_mem), 0, 0};
+  pb_uint(&sub, 1, 2);
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_SET_CONNECTION_STATE);
+  pb_message(msg, MRP_F_SET_CONNECTION_STATE, &sub);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// CLIENT_UPDATES_CONFIG with the six flags exactly as an AirPort Express sends them: 1, 0, 1, 0, 1, 0.
+static void mrp_build_client_updates_config(pb_buf *msg) {
+  uint8_t sub_mem[32];
+  pb_buf sub = {sub_mem, sizeof(sub_mem), 0, 0};
+  for (unsigned i = 1; i <= 6; i++)
+    pb_uint(&sub, i, (i % 2) ? 1 : 0);
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_CLIENT_UPDATES_CONFIG);
+  pb_new_uuid(msg, MRP_F_IDENTIFIER);
+  pb_message(msg, MRP_F_CLIENT_UPDATES_CONFIG, &sub);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// Ask the source on conn to open a remote control session, with a stream number of our own and no
+// controller attached to it, and then say hello on that stream as an AirPort Express does:
+// DEVICE_INFO (describing the source), SET_CONNECTION_STATE and CLIENT_UPDATES_CONFIG.
+// Whatever the source sends on that stream is handled by mrp_relay_handle_sender_command(), which
+// logs it and answers it, as it does for any stream it doesn't know.
+ssize_t mrp_relay_send_session_create(rtsp_conn_info *conn) {
+  pthread_mutex_lock(&pt_mutex);
+  int sender_stream = pt_next_stream++;
+  pthread_mutex_unlock(&pt_mutex);
+  char *uuid = generate_random_uuid();
+  plist_t create = plist_new_dict();
+  plist_dict_set_item(create, "type", plist_new_string("remoteConrolSessionCreate")); // sic
+  plist_dict_set_item(create, "streamID", plist_new_uint((uint64_t)sender_stream));
+  plist_dict_set_item(create, "clientTypeUUID", plist_new_string(MRP_PT_CLIENT_TYPE_UUID));
+  plist_dict_set_item(create, "clientUUID", plist_new_string(uuid != NULL ? uuid : ""));
+  free(uuid);
+  ssize_t r = ap2_event_port_post_command_stream(conn, create, 0);
+  plist_free(create);
+  debug(2, "Connection %d (\"%s\"): MRP: session requested from the source as stream %d, result %zd.",
+        conn->connection_number, mrp_peer_name(conn), sender_stream, r);
+  if (r <= 0)
+    return r; // not accepted: don't go on
+
+  uint8_t mem[1100];
+  pb_buf msg = {mem, sizeof(mem), 0, 0};
+  mrp_build_device_info(conn, &msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "DEVICE_INFO");
+  if (r <= 0)
+    return r;
+  msg.used = 0;
+  msg.bad = 0;
+  mrp_build_set_connection_state(&msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "SET_CONNECTION_STATE");
+  if (r <= 0)
+    return r;
+  msg.used = 0;
+  msg.bad = 0;
+  mrp_build_client_updates_config(&msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "CLIENT_UPDATES_CONFIG");
+  return r;
 }
 
 // A controller has sent messages: pass them to the source on the stream we gave this channel,

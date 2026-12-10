@@ -39,6 +39,12 @@
 #include "metadata/core.h"
 #endif
 
+#ifdef CONFIG_MRP_RELAY
+#include "mrp/mrp_relay.h"
+// how long to wait after the RECORD before asking the source for a session, in tenths of a second
+#define SESSION_CREATE_DELAY_AFTER_RECORD_DS 40
+#endif
+
 // will return -1 if there is an error, the port is not open or the response is not a valid
 // successful RTSP response, 0 if the port was closed and a positive number if okay
 ssize_t ap2_event_port_send_message(rtsp_conn_info *conn, char *data, size_t data_length) {
@@ -252,6 +258,21 @@ void *ap2_event_receiver(void *arg) {
                  sizeof(user_timeout));
 #endif
     }
+
+    // Instead of an updateInfo, ask the source to open a MediaRemote session, as an AirPort Express
+    // does. Only a PTP source that has said it supports relays is asked; a remote-control-only
+    // connection is a controller's, not a source's.
+    // A source refuses (400) a session request that arrives before its RECORD, so wait for the
+    // RECORD, and then a little longer: an AirPort Express asked about 4 seconds after it.
+#ifdef CONFIG_MRP_RELAY
+    if ((conn->airplay_stream_category == ptp_stream) && conn->sender_supports_relay) {
+      while (conn->ap2_record_received == 0)
+        usleep(100000); // a cancellation point
+      for (int i = 0; i < SESSION_CREATE_DELAY_AFTER_RECORD_DS; i++)
+        usleep(100000);
+      mrp_relay_send_session_create(conn);
+    }
+#endif
 
     while (1) {
       usleep(100000);
