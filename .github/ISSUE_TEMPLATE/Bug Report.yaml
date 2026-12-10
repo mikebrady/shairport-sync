@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this report! Keep is short. Please _do not use AI_ to generate or submit an issue!
+        Thanks for taking the time to fill out this report! Keep it short. Please _do not use AI_ to generate or submit an issue!
   - type: textarea
     id: what-happened
     attributes:
