@@ -1,3 +1,8 @@
+Version 5.8.1-dev-4-g69f6778d
+==
+**Bug Fix**
+* Fix a compilation error on certain Linux and *BSD systems by including `<stdlib.h>` in the new `mdns_services.c` source file. Thanks to [Yegor Yefremov](https://github.com/yegorich) for the [PR](https://github.com/mikebrady/shairport-sync/pull/2357).
+
 Version 5.8.1
 ==
 This is essentially 5.8.1-dev-1-gbedd89d4.
