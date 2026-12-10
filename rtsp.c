@@ -2603,7 +2603,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 #endif
   if (streams == NULL) {
     // no "streams" plist, so it must (?) be an initial setup
-    if (conn->connection_state == connection_setup_not_done) {
+    if (conn->connection_state == connection_setup_awaiting_initialisation) {
       debug(3,
             "Connection %d (\"%s\") SETUP: No \"streams\" array has been found -- create an event "
             "thread and open a TCP port.",
@@ -2886,14 +2886,14 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
       debug(1, "Connection %d: SETUP initial setup already received. The connection will be closed.", conn->connection_number);
     }
     if (resp->respcode == 200) {
-      conn->connection_state = connection_phase_one_setup_done;
+      conn->connection_state = connection_setup_awaiting_stream_setup;
     } else {
       debug(1, "SETUP on Connection %d: initial setup failed. The connection will be closed.",conn->connection_number);
     }
   } else {
     debug_log_rtsp_message_conn(conn, 3, "SETUP (AP2) with \"streams\" array.", req);
     // we have a streams item, to this seems to be the second phase of a setup
-    if (conn->connection_state == connection_phase_one_setup_done) {
+    if (conn->connection_state == connection_setup_awaiting_stream_setup) {
       if (conn->airplay_stream_category == ptp_stream) {
         
         // probably don't need this check...
@@ -3247,9 +3247,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
         debug(1, "Connection %d: SETUP: Stream received but no airplay category set. Nothing done.",
               conn->connection_number);
       }
-      if (resp->respcode == 200) {
-        conn->connection_state = connection_phase_two_setup_done;
-      } else {
+      if (resp->respcode != 200) {
         debug(1, "SETUP on Connection %d: second phase failed. The connection will be closed.",conn->connection_number);      
       }
     } else {
@@ -3636,7 +3634,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
   //       req->path, req->contentlength);
   // debug_log_rtsp_message_conn(conn, 1, "ANNOUNCE", req);
   // ensure that the connection is uninitialised
-  if (conn->connection_state == connection_setup_not_done) {
+  if (conn->connection_state == connection_setup_awaiting_initialisation) {
 #ifdef CONFIG_AIRPLAY_2
     conn->airplay_stream_category = classic_airplay_stream; // already set in Classic AirPlay build
     play_lock_r get_play_status = get_play_lock(
