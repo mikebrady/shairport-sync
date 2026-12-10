@@ -253,8 +253,6 @@ void *ap2_event_receiver(void *arg) {
 #endif
     }
 
-    ap2_event_send_update_info(conn);
-
     while (1) {
       usleep(100000);
     };
