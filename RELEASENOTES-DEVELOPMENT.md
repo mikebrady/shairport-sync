@@ -8,7 +8,7 @@ Version 5.8.3-dev-5-g55cd3832
   Sincere thanks to [Nepomuk Esterhazy](https://github.com/nanocraftmr) for [sharing his discovery](https://github.com/mikebrady/shairport-sync/discussions/2181#discussioncomment-20303263).
 
   **Notes**
-  * This is AirPlay 2 only. Classic AirPlay is not surrported in Apple Home.
+  * This is AirPlay 2 only. Classic AirPlay is not supported in Apple Home.
   * Be sure to include the `--with-mrp-relay` configuration flag in the `../configure...` step when rebuilding Shairport Sync.
   * If your speaker is already in your Apple Home, you should remove it before updating.
   * You may have to remove it from existing automations etc. and re-add it later.
