@@ -1746,7 +1746,7 @@ static void pairing_remove(struct pairings *pairing) {
 
 static int pairing_add_cb(uint8_t public_key[32], const char *device_id,
                           void *cb_arg __attribute__((unused))) {
-  debug(1, "pair-add cb for %s", device_id);
+  debug(4, "pair-add cb for %s", device_id);
 
   struct pairings *pairing = pairing_find(device_id);
   if (pairing) {
@@ -1760,11 +1760,11 @@ static int pairing_add_cb(uint8_t public_key[32], const char *device_id,
 
 static int pairing_remove_cb(uint8_t public_key[32] __attribute__((unused)), const char *device_id,
                              void *cb_arg __attribute__((unused))) {
-  debug(1, "pair-remove cb for %s", device_id);
+  debug(4, "pair-remove cb for %s", device_id);
 
   struct pairings *pairing = pairing_find(device_id);
   if (!pairing) {
-    debug(1, "pair-remove callback for device \"%s\".", device_id);
+    debug(4, "pair-remove callback for device \"%s\".", device_id);
     return -1;
   }
 
@@ -1774,7 +1774,7 @@ static int pairing_remove_cb(uint8_t public_key[32] __attribute__((unused)), con
 
 static void pairing_list_cb(pair_cb enum_cb, void *enum_cb_arg,
                             void *cb_arg __attribute__((unused))) {
-  debug(1, "pair-list cb");
+  debug(4, "pair-list cb");
 
   for (struct pairings *pairing = pairings; pairing; pairing = pairing->next) {
     enum_cb(pairing->public_key, pairing->device_id, enum_cb_arg);
@@ -1783,9 +1783,9 @@ static void pairing_list_cb(pair_cb enum_cb, void *enum_cb_arg,
 
 void handle_pair_add(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                      rtsp_message *resp) {
-  debug(1, "Connection %d from \"%s\": handle_pair_add", conn->connection_number,
+  debug(4, "Connection %d from \"%s\": handle_pair_add", conn->connection_number,
         conn->ap2_client_name);
-  debug_log_rtsp_message_conn(conn, 1, "pair-add request", req);
+  debug_log_rtsp_message_conn(conn, 4, "pair-add request", req);
   uint8_t *body = NULL;
   size_t body_len = 0;
   int ret = pair_add(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_add_cb, NULL,
@@ -1798,12 +1798,12 @@ void handle_pair_add(rtsp_conn_info *conn __attribute__((unused)), rtsp_message 
   resp->content = (char *)body; // these will be freed when the data is sent
   resp->contentlength = body_len;
   msg_add_header(resp, "Content-Type", "application/octet-stream");
-  debug_log_rtsp_message_conn(conn, 1, "pair-add response", resp);
+  debug_log_rtsp_message_conn(conn, 3, "pair-add response", resp);
 }
 
 void handle_pair_list(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                       rtsp_message *resp) {
-  debug(1, "Connection %d from \"%s\": handle_pair_list", conn->connection_number,
+  debug(4, "Connection %d from \"%s\": handle_pair_list", conn->connection_number,
         conn->ap2_client_name);
   uint8_t *body = NULL;
   size_t body_len = 0;
@@ -1817,12 +1817,12 @@ void handle_pair_list(rtsp_conn_info *conn __attribute__((unused)), rtsp_message
   resp->content = (char *)body; // these will be freed when the data is sent
   resp->contentlength = body_len;
   msg_add_header(resp, "Content-Type", "application/octet-stream");
-  debug_log_rtsp_message_conn(conn, 1, "pair-list response", resp);
+  debug_log_rtsp_message_conn(conn, 4, "pair-list response", resp);
 }
 
 void handle_pair_remove(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                         rtsp_message *resp) {
-  debug(1, "Connection %d from \"%s\": handle_pair_remove", conn->connection_number,
+  debug(4, "Connection %d from \"%s\": handle_pair_remove", conn->connection_number,
         conn->ap2_client_name);
   uint8_t *body = NULL;
   size_t body_len = 0;
@@ -1836,7 +1836,7 @@ void handle_pair_remove(rtsp_conn_info *conn __attribute__((unused)), rtsp_messa
   resp->content = (char *)body; // these will be freed when the data is sent
   resp->contentlength = body_len;
   msg_add_header(resp, "Content-Type", "application/octet-stream");
-  debug_log_rtsp_message_conn(conn, 1, "pair-remove response", resp);
+  debug_log_rtsp_message_conn(conn, 4, "pair-remove response", resp);
 }
 
 void handle_pair_verify(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
@@ -1847,7 +1847,7 @@ void handle_pair_verify(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *r
     mstage = '0' + b[2];
   }
 
-  debug(2, "Connection %d from \"%s\": handle_pair_verify, stage M%c, Content-Length %d",
+  debug(4, "Connection %d from \"%s\": handle_pair_verify, stage M%c, Content-Length %d",
         conn->connection_number, conn->ap2_client_name, mstage, req->contentlength);
   debug_log_rtsp_message_conn(conn, 2, "pair-verify request", req);
   int ret;
@@ -2099,7 +2099,7 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
 void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
                       rtsp_message *req __attribute__((unused)), rtsp_message *resp) {
 
-  debug(1, "Connection %d from \"%s\": POST %s Content-Length %d", conn->connection_number,
+  debug(4, "Connection %d from \"%s\": POST %s Content-Length %d", conn->connection_number,
         conn->ap2_client_name, req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "POST /configure req:", req);
 
@@ -2132,9 +2132,9 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
           // leave the response dict empty
         }
       } else {
-        debug(1, "no Enable_HK_Access_Control item in POST /configure ConfigurationDictionary");
+        debug(4, "no Enable_HK_Access_Control item in POST /configure ConfigurationDictionary");
       }
-      debug(1, "enable_HK_Access_Control is %u.", enable_HK_Access_Control);
+      debug(4, "enable_HK_Access_Control is %u.", enable_HK_Access_Control);
     } else {
       debug(1, "no ConfigurationDictionary in POST /configure plist");
     }

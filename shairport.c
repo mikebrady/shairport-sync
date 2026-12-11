@@ -1977,8 +1977,8 @@ int parse_options(int argc, char **argv) {
   result[8] |= 0x80;
 
   char *psi_uuid = malloc(UUID_STR_LEN + 1); // leave space for the NUL at the end
-  // Produces a UUID string at uuid consisting of lower-case letters
-  uuid_unparse_lower(result, psi_uuid);
+  // Produces a UUID string at uuid consisting of upper-case letters, as Apple devices do
+  uuid_unparse_upper(result, psi_uuid);
   config.airplay_psi = psi_uuid;
 
   debug(3, "size of pk is %zu.", sizeof(config.airplay_pk));
