@@ -1,3 +1,22 @@
+Version 5.8.3-dev-5-g55cd3832
+==
+
+### Apple Home Speaker Panel Artwork and Controls
+
+  Following this update, if you add your Shairport Sync speaker to Apple Home, and if you open its panel in the Home app while it is playing something, the artwork and controls will appear!
+
+  Sincere thanks to [Nepomuk Esterhazy](https://github.com/nanocraftmr) for [sharing his discovery](https://github.com/mikebrady/shairport-sync/discussions/2181#discussioncomment-20303263).
+
+  **Notes**
+  * This is AirPlay 2 only. Classic AirPlay is not surrported in Apple Home.
+  * Be sure to include the `--with-mrp-relay` configuration flag in the `../configure...` step when rebuilding Shairport Sync.
+  * If your speaker is already in your Apple Home, you should remove it before updating.
+  * You may have to remove it from existing automations etc. and re-add it later.
+  * The "Speakers & TV" setting in the Home app should be set to "Anyone On The Same Network".
+
+
+  We don't yet know how stable this all is, but it is very encouraging. Let's hope it works!
+
 Version 5.8.3-dev-3-g4e44831a
 ==
 **Update**
