@@ -1,7 +1,7 @@
 Version 5.8.3-dev-5-g55cd3832
 ==
 
-### Apple Home Speaker Panel Artwork and Controls
+### Apple Home -- Speaker Panel Artwork and Controls
 
   Following this update, if you add your Shairport Sync speaker to Apple Home, and if you open its panel in the Home app while it is playing something, the artwork and controls will appear!
 
