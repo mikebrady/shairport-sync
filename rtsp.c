@@ -1060,7 +1060,9 @@ void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *r
         get_category_string(conn->airplay_stream_category));
   debug_log_rtsp_message_conn(conn, 3, "RECORD (AP2) incoming message", req);
   msg_add_header(resp, "Audio-Latency", "0");
+#ifdef CONFIG_MRP_RELAY
   conn->ap2_record_received = 1; // the event thread waits for this before asking for a session
+#endif
   resp->respcode = 200;
 }
 #endif
