@@ -25,6 +25,18 @@ Please include as much as you can:
 Please allow a reasonable opportunity to release a fix
 before disclosing the issue publicly.
 
+## No AI-Generated Reports
+
+Please _do not generate the report with AI_. Recent experience has been that AI-written reports, while seeming to be authoritative and knowledgable, are in fact utterly nonsensical.
+Taken at face value, they waste a great deal of time and effort.
+
+Please write the report yourself, keep it to provable facts, and keep it short.
+
+
+
+
+
+
 ## Supported Versions
 
 Security fixes are made on the `development` branch and included in the next
