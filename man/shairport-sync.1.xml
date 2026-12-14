@@ -364,7 +364,7 @@
 		<p><opt>--password=</opt><arg>secret</arg></p>
 		<optdesc><p>
 		Require the password <arg>secret</arg> to be able to connect and stream to the
-		service. (This only works for AirPlay and not for AirPlay 2.)
+		service. This works for both AirPlay and AirPlay 2.
 		</p></optdesc>
 	  </option>
 
