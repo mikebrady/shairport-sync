@@ -1,3 +1,14 @@
+Version 5.8.3-dev-14-gb168bcc6
+==
+**Enhancement**
+* MPRIS: Until now, the MPRIS `CanPlay` property has always been set to the fixed value `TRUE`. This enhancement sets `CanPlay` to `TRUE` when the player is playing or paused, and sets it to `FALSE` otherwise. This is useful for client programs -- such as media widgets -- in determining whether the Shairport Sync player is active or not.
+
+  Thanks to [bmh129](https://github.com/bmh129) for the [PR](https://github.com/mikebrady/shairport-sync/pull/2360).
+
+**Bug Fix**
+* Fix a compilation error when `--with-mrp-relay` was omitted from the configuration string. Thanks again to [bmh129](https://github.com/bmh129) -- the bug is mentioned in the [PR](https://github.com/mikebrady/shairport-sync/pull/2360).
+
+
 Version 5.8.3-dev-5-g55cd3832
 ==
 
