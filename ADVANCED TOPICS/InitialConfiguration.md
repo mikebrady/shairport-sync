@@ -59,7 +59,7 @@ general =
 };
 
 ```
-The password setting is only valid for classic Shairport Sync.
+The password setting works for both classic AirPlay and AirPlay 2. With AirPlay 2, the sender (for example an iPhone) asks for the password when it first pairs with the service.
 
 (Remember, anything preceded by `//` is a comment and will have no effect on the setting of Shairport Sync.)
 
