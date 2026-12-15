@@ -194,14 +194,14 @@ static void send_data_event(rtsp_conn_info *conn, int stream_id, const uint8_t *
   plist_t top = plist_new_dict();
   plist_dict_set_item(top, "params", params);
   ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
-  debug(3, "Connection %d (\"%s\"): MRP: sent %zu bytes on the event channel (stream %d), result %zd.",
-        conn->connection_number, mrp_peer_name(conn), length, stream_id, r);
+  debug(3, "%s: MRP: sent %zu bytes on the event channel (stream %d), result %zd.",
+        get_connection_description(conn), length, stream_id, r);
   plist_free(top);
   if (r < 0 && conn->stop == 0) {
     debug(1,
-          "Connection %d (\"%s\"): MRP: the controller did not accept the message, so this "
+          "%s: MRP: the controller did not accept the message, so this "
           "connection is being closed.",
-          conn->connection_number, mrp_peer_name(conn));
+          get_connection_description(conn));
     close_connection(conn);
   }
 }
@@ -773,8 +773,8 @@ static void pt_close_all(void) {
   for (int i = 0; i < MRP_PT_MAX; i++)
     if (pt_map[i].conn != NULL) {
       rtsp_conn_info *c = pt_map[i].conn;
-      debug(1, "Connection %d (\"%s\"): MRP: closing this relay connection (stream %d).",
-            c->connection_number, mrp_peer_name(c), pt_map[i].controller_stream);
+      debug(1, "%s: MRP: closing this relay connection (stream %d).",
+            get_connection_description(c), pt_map[i].controller_stream);
       if (c->stop == 0)
         close_connection(c);
       pt_map[i].conn = NULL;

@@ -8,6 +8,9 @@ int msg_handle_line(rtsp_message **pmsg, char *line);
 int msg_add_header(rtsp_message *msg, char *name, char *value);
 char *msg_get_header(rtsp_message *msg, char *name);
 
+// a description of the connection, for use in debug() messages. Do not free it.
+const char *get_connection_description(rtsp_conn_info *conn);
+
 void _debug_log_rtsp_message(rtsp_conn_info *conn, const char *filename, const int linenumber,
                              int level, char *prompt, rtsp_message *message);
 

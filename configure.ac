@@ -399,14 +399,6 @@ if test "x$with_mqtt_client" = "xyes" && test "x$with_avahi" != "xyes" ; then
   AC_MSG_WARN([MQTT needs Avahi for remote control functionality. With the current configuration settings, only metadata publishing will be supported.])
 fi
 
-# Look for the MediaRemote relay flag.
-AC_ARG_WITH(mrp-relay, [AS_HELP_STRING([--with-mrp-relay],[include the MediaRemote relay, so that iPhones, iPads and Macs can show now-playing information and controls for Shairport Sync (AirPlay 2 only, experimental)])])
-if test "x$with_mrp_relay" = "xyes" ; then
-  AS_IF([test "x$with_airplay_2" != "xyes"], [AC_MSG_ERROR([--with-mrp-relay requires --with-airplay-2.])])
-  AC_DEFINE([CONFIG_MRP_RELAY], 1, [Include the MediaRemote relay.])
-fi
-AM_CONDITIONAL([USE_MRP_RELAY], [test "x$with_mrp_relay" = "xyes"])
-
 if test "x$with_mpris_interface" = "xyes" || test "x$with_dbus_interface" = "xyes" || test "x$with_mqtt_client" = "xyes" ; then
   REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT=1
   REQUESTED_METADATA_HUB_FOR_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT=1
@@ -499,6 +491,18 @@ if test "x$with_airplay_2" = "xyes" ; then
   systemd_wants_args="${systemd_wants_args}${systemd_wants_args:+ }nqptp.service"
 fi
 AM_CONDITIONAL([USE_AIRPLAY_2], [test "x$with_airplay_2" = "xyes"])
+
+# Look for the MediaRemote relay flag. This must come after the AirPlay 2 flag is processed.
+# The relay is included by default with AirPlay 2; use --without-mrp-relay to leave it out.
+AC_ARG_WITH(mrp-relay, [AS_HELP_STRING([--without-mrp-relay],[leave out the MediaRemote relay, which lets iPhones, iPads and Macs show now-playing information and controls for Shairport Sync (AirPlay 2 only; included by default with AirPlay 2)])])
+if test "x$with_airplay_2" = "xyes" && test "x$with_mrp_relay" = "x" ; then
+  with_mrp_relay=yes
+fi
+if test "x$with_mrp_relay" = "xyes" ; then
+  AS_IF([test "x$with_airplay_2" != "xyes"], [AC_MSG_ERROR([--with-mrp-relay requires --with-airplay-2.])])
+  AC_DEFINE([CONFIG_MRP_RELAY], 1, [Include the MediaRemote relay.])
+fi
+AM_CONDITIONAL([USE_MRP_RELAY], [test "x$with_mrp_relay" = "xyes"])
 
 # Look for ffmpeg flag
 

@@ -215,6 +215,7 @@ typedef enum {
 typedef enum {
   connection_setup_awaiting_initialisation, // must be zero
   connection_setup_awaiting_stream_setup,
+  connection_setup_awaiting_stream_teardown,
   connection_classic_setup_done
 } connection_setup_state;
 

@@ -560,7 +560,7 @@ ssize_t read_encrypted(rtsp_conn_info *conn, int fd, pair_cipher_bundle *ctx, vo
     do {
       response = read(fd, in, sizeof(in));
       if (response == 0) {
-        debug(1, "%s: read_encrypted: read() returns zero bytes -- connection is closed.", who);
+        debug(2, "%s: read_encrypted: read() returns zero bytes -- connection is closed.", who);
       }
       if (response > 0) {
         buf_add(&ctx->encrypted_read_buffer, in, response);
@@ -2430,6 +2430,7 @@ void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_messag
   if (messagePlist != NULL) {
     plist_t streams = plist_dict_get_item(messagePlist, "streams");
     if (streams != NULL) {
+      conn->connection_state = connection_setup_awaiting_stream_setup;
       // just drop the player, leave the connection open
       if (conn->player_thread) {
         debug(4,
@@ -3178,6 +3179,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   #ifdef CONFIG_METADATA
           publish_ap2_client_identity(conn);
   #endif
+          conn->connection_state = connection_setup_awaiting_stream_teardown;
           resp->respcode = 200;
         } else {
           debug(1, "SETUP on Connection %d: streams SETUP received, but this connection does not have "

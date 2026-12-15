@@ -28,6 +28,8 @@
 #include "../common.h"
 #include "../rtsp.h"
 #include <inttypes.h>
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -307,3 +309,125 @@ void decodeAndLogPlist(int level, plist_t plist_to_log) {
   }
 }
 #endif
+
+// Returns a short description of a connection for use in debug() messages, e.g.
+//   Connection 12 (PTP, awaiting stream setup, "Mike's iPhone")
+// It gives the connection number, the type of the connection (PTP, NTP, RC, Classic or Unknown),
+// the connection's setup state and, if they are known, the name of the client or, failing that,
+// the client's IP address.
+// The returned string must not be free'd. It lives in storage that belongs to the calling thread
+// (POSIX thread-specific data), so it is safe to use from any thread, and it can be used up to
+// CONN_DESCRIPTION_SLOTS times in a single call before an earlier result is overwritten,
+// e.g. debug(1, "%s preempts %s.", ...(a), ...(b)).
+// Thread cancellation is disabled while the description is being made, so the function can not be
+// cancelled part-way through, whether or not any of the library calls it makes is a cancellation
+// point in the C library in use.
+// The client name is read from the connection without locking, so a thread should describe its
+// own connection, or one that it knows will not be torn down while it does so.
+#define CONN_DESCRIPTION_SLOTS 4
+#define CONN_DESCRIPTION_LENGTH 256
+#define CONN_DESCRIPTION_MAX_NAME_LENGTH 100
+
+typedef struct {
+  char descriptions[CONN_DESCRIPTION_SLOTS][CONN_DESCRIPTION_LENGTH];
+  unsigned int next_slot;
+} conn_description_buffers;
+
+static pthread_key_t conn_description_key;
+static pthread_once_t conn_description_key_once = PTHREAD_ONCE_INIT;
+
+static void conn_description_make_key(void) {
+  pthread_key_create(&conn_description_key, free); // each thread's buffers are free'd when it exits
+}
+
+static const char *build_connection_description(rtsp_conn_info *conn) {
+  pthread_once(&conn_description_key_once, conn_description_make_key);
+  conn_description_buffers *buffers = pthread_getspecific(conn_description_key);
+  if (buffers == NULL) {
+    buffers = calloc(1, sizeof(conn_description_buffers));
+    if (buffers == NULL)
+      return "Connection (no memory for the description)";
+    if (pthread_setspecific(conn_description_key, buffers) != 0) {
+      free(buffers);
+      return "Connection (could not store the description)";
+    }
+  }
+  char *description = buffers->descriptions[buffers->next_slot];
+  buffers->next_slot = (buffers->next_slot + 1) % CONN_DESCRIPTION_SLOTS;
+
+  if (conn == NULL) {
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection (none)");
+    return description;
+  }
+
+  const char *type;
+  switch (conn->airplay_stream_category) {
+  case ptp_stream:
+    type = "PTP";
+    break;
+  case ntp_stream:
+    type = "NTP";
+    break;
+  case remote_control_stream:
+    type = "RC";
+    break;
+  case classic_airplay_stream:
+    type = "Classic";
+    break;
+  default:
+    type = "Unknown";
+    break;
+  }
+
+  const char *state;
+  switch (conn->connection_state) {
+  case connection_setup_awaiting_initialisation:
+    state = "awaiting initialisation";
+    break;
+  case connection_setup_awaiting_stream_setup:
+    state = "awaiting stream setup";
+    break;
+  case connection_setup_awaiting_stream_teardown:
+    state = "awaiting stream teardown";
+    break;
+  case connection_classic_setup_done:
+    state = "classic setup done";
+    break;
+  default:
+    state = "unknown state";
+    break;
+  }
+
+  // the client's name, if we have it, truncated if need be at a UTF-8 character boundary
+  const char *name = NULL;
+#ifdef CONFIG_AIRPLAY_2
+  if ((conn->ap2_client_name != NULL) && (conn->ap2_client_name[0] != '\0'))
+    name = conn->ap2_client_name;
+#endif
+  size_t name_length = 0;
+  if (name != NULL) {
+    name_length = strnlen(name, CONN_DESCRIPTION_MAX_NAME_LENGTH);
+    if (name_length == CONN_DESCRIPTION_MAX_NAME_LENGTH)
+      while ((name_length > 0) && ((((unsigned char)name[name_length]) & 0xC0) == 0x80))
+        name_length--;
+  }
+
+  if (name != NULL)
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s, \"%.*s\")",
+             conn->connection_number, type, state, (int)name_length, name);
+  else if (conn->client_ip_string[0] != '\0')
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s, from %s)",
+             conn->connection_number, type, state, conn->client_ip_string);
+  else
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s)",
+             conn->connection_number, type, state);
+  return description;
+}
+
+const char *get_connection_description(rtsp_conn_info *conn) {
+  int previous_cancel_state;
+  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
+  const char *description = build_connection_description(conn);
+  pthread_setcancelstate(previous_cancel_state, NULL);
+  return description;
+}
