@@ -71,13 +71,17 @@ EXTERNC void set_show_file_and_line(int setting);
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PRINTF_LIKE(fmt, args) __attribute__((format(printf, fmt, args)))
+#define NO_RETURN __attribute__((noreturn))
 #else
 #define PRINTF_LIKE(fmt, args)
+#define NO_RETURN
 #endif
 
 // Function declarations with printf-style format checking
+// _die() never returns, so the compiler and static analysers know that code after die() is
+// unreachable
 EXTERNC void _die(const char *filename, const int linenumber, const char *format, ...)
-    PRINTF_LIKE(3, 4);
+    PRINTF_LIKE(3, 4) NO_RETURN;
 EXTERNC void _warn(const char *filename, const int linenumber, const char *format, ...)
     PRINTF_LIKE(3, 4);
 EXTERNC void _inform(const char *filename, const int linenumber, const char *format, ...)

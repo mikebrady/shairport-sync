@@ -669,7 +669,7 @@ void rtp_timing_receiver_cleanup_handler(void *arg) {
   } else {
     nvll *new_entry = (nvll *)malloc(sizeof(nvll));
     if (new_entry) {
-      new_entry->name = strdup((const char *)&conn->client_ip_string);
+      new_entry->name = xstrdup((const char *)&conn->client_ip_string);
       new_entry->value = conn->local_to_remote_time_gradient;
       new_entry->next = config.gradients;
       config.gradients = new_entry;
@@ -696,8 +696,9 @@ void *rtp_timing_receiver(void *arg) {
 
   uint8_t packet[2048];
   ssize_t nread;
-  named_pthread_create(&conn->timer_requester, NULL, &rtp_timing_sender, arg, "ap1_tim_req_%d",
-                       conn->connection_number);
+  if (named_pthread_create(&conn->timer_requester, NULL, &rtp_timing_sender, arg, "ap1_tim_req_%d",
+                           conn->connection_number) != 0)
+    die("could not create the rtp_timing_sender thread.");
   //    struct timespec att;
   uint64_t distant_receive_time, distant_transmit_time, arrival_time, return_time;
   local_to_remote_time_jitter = 0;

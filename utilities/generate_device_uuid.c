@@ -62,6 +62,8 @@ char *generate_device_uuid(const char *device_id) {
   uuid_generate_sha1(derived_uuid, namespace_uuid, device_id, strlen(device_id));
 
   char *uuid = malloc(UUID_STR_LEN + 1);
+  if (uuid == NULL)
+    die("could not allocate memory for a UUID string.");
   uuid_unparse_lower(derived_uuid, uuid);
   return uuid;
 }

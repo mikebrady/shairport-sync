@@ -619,7 +619,7 @@ int parse_options(int argc, char **argv) {
   // seconds then we can add an offset of 5.17 seconds and still leave a second's worth of buffers
   // for unexpected circumstances
 
-  config.model = strdup("ShairportSync");
+  config.model = xstrdup("ShairportSync");
   // config.model = strdup("AirPort10,115");
   //  config.model = strdup("AudioAccessory5,1");
 
@@ -628,10 +628,10 @@ int parse_options(int argc, char **argv) {
   // config.srcvers = strdup("940.23.1");
   // config.srcvers = strdup("366.0");
   // config.srcvers = strdup("950.7.1");
-  config.srcvers = strdup("366.0");
+  config.srcvers = xstrdup("366.0");
 
   // config.osvers = strdup(VERSION);
-  config.osvers = strdup("15.0");
+  config.osvers = xstrdup("15.0");
 
 #ifdef CONFIG_AIRPLAY_2
   config.volumeControlType = 3; // 0 in AP2 seems to mean don't show the volume controls on the
@@ -643,10 +643,10 @@ int parse_options(int argc, char **argv) {
   // make up a firmware version
 #ifdef CONFIG_USE_GIT_VERSION_STRING
   if (git_version_string[0] != '\0')
-    config.firmware_version = strdup(git_version_string);
+    config.firmware_version = xstrdup(git_version_string);
   else
 #endif
-    config.firmware_version = strdup(PACKAGE_VERSION);
+    config.firmware_version = xstrdup(PACKAGE_VERSION);
 
 #ifdef CONFIG_METADATA
   /* Get the metadata setting. */
@@ -766,7 +766,7 @@ int parse_options(int argc, char **argv) {
          addresses. The CLI --address (applied in the second popt pass below)
          overrides this, mirroring general.port / -p. */
       if (config_lookup_string(config.cfg, "general.address", &str))
-        config.address = strdup(str);
+        config.address = xstrdup(str);
 
       /* Get the udp port base setting. */
       if (config_lookup_int(config.cfg, "general.udp_port_base", &value)) {
@@ -1103,7 +1103,7 @@ int parse_options(int argc, char **argv) {
       /* Get the regtype -- the service type and protocol, separated by a dot. Default is
        * "_raop._tcp" */
       if (config_lookup_non_empty_string(config.cfg, "general.regtype", &str))
-        config.regtype = strdup(str);
+        config.regtype = xstrdup(str);
 
       /* Get the volume range, in dB, that should be used If not set, it means you just use the
        * range set by the mixer. */
@@ -1554,9 +1554,9 @@ int parse_options(int argc, char **argv) {
         if (strlen(str) == 0)
           config.mqtt_empty_payload_substitute = NULL;
         else
-          config.mqtt_empty_payload_substitute = strdup(str);
+          config.mqtt_empty_payload_substitute = xstrdup(str);
       } else {
-        config.mqtt_empty_payload_substitute = strdup("--");
+        config.mqtt_empty_payload_substitute = xstrdup("--");
       }
 #ifndef CONFIG_AVAHI
       if (config.mqtt_enable_remote) {
@@ -1687,9 +1687,9 @@ int parse_options(int argc, char **argv) {
       if (strlen(str) == 0)
         config.mqtt_empty_payload_substitute = NULL;
       else
-        config.mqtt_empty_payload_substitute = strdup(str);
+        config.mqtt_empty_payload_substitute = xstrdup(str);
     } else {
-      config.mqtt_empty_payload_substitute = strdup("--");
+      config.mqtt_empty_payload_substitute = xstrdup("--");
     }
 #ifndef CONFIG_AVAHI
     if (config.mqtt_enable_remote) {
@@ -1862,7 +1862,7 @@ int parse_options(int argc, char **argv) {
     if (config_lookup_string(config.cfg, "general.nqptp_shared_memory_interface_name", &smi_str)) {
       check_nqptp_shared_memory_interface_name(smi_str,
                                                "general.nqptp_shared_memory_interface_name");
-      config.nqptp_shared_memory_interface_name = strdup(smi_str);
+      config.nqptp_shared_memory_interface_name = xstrdup(smi_str);
     }
   }
   // the command line takes precedence over the configuration file, as it does
@@ -1872,7 +1872,7 @@ int parse_options(int argc, char **argv) {
                                              "--nqptp-shared-memory-interface-name");
     if (config.nqptp_shared_memory_interface_name != NULL)
       free(config.nqptp_shared_memory_interface_name);
-    config.nqptp_shared_memory_interface_name = strdup(cli_nqptp_shared_memory_interface_name);
+    config.nqptp_shared_memory_interface_name = xstrdup(cli_nqptp_shared_memory_interface_name);
   }
   // When this looks like one of several instances on a host -- a specific address
   // or a port has been configured -- derive a per-instance identity from the
@@ -1903,7 +1903,7 @@ int parse_options(int argc, char **argv) {
           nm[k++] = ch;
         }
         nm[k] = '\0';
-        config.nqptp_shared_memory_interface_name = strdup(nm);
+        config.nqptp_shared_memory_interface_name = xstrdup(nm);
         debug(1, "nqptp shared memory interface name derived from name: \"%s\".",
               config.nqptp_shared_memory_interface_name);
       }
@@ -1924,7 +1924,7 @@ int parse_options(int argc, char **argv) {
     }
   }
   if (config.nqptp_shared_memory_interface_name == NULL)
-    config.nqptp_shared_memory_interface_name = strdup(NQPTP_INTERFACE_NAME);
+    config.nqptp_shared_memory_interface_name = xstrdup(NQPTP_INTERFACE_NAME);
   debug(1, "nqptp shared memory interface name: \"%s\".",
         config.nqptp_shared_memory_interface_name);
 
@@ -1945,7 +1945,7 @@ int parse_options(int argc, char **argv) {
       apids[i * 3 - 1] = ':';
   }
 
-  config.airplay_device_id = strdup(apids);
+  config.airplay_device_id = xstrdup(apids);
 
   // Create an airplay psi UUID based on the ap1_prefix.
 
@@ -1976,7 +1976,7 @@ int parse_options(int argc, char **argv) {
   result[8] &= 0x3F;
   result[8] |= 0x80;
 
-  char *psi_uuid = malloc(UUID_STR_LEN + 1); // leave space for the NUL at the end
+  char *psi_uuid = xmalloc(UUID_STR_LEN + 1); // leave space for the NUL at the end
   // Produces a UUID string at uuid consisting of upper-case letters, as Apple devices do
   uuid_unparse_upper(result, psi_uuid);
   config.airplay_psi = psi_uuid;
@@ -1989,7 +1989,7 @@ int parse_options(int argc, char **argv) {
   for (pk_index = 0; pk_index < sizeof(config.airplay_pk); pk_index++)
     ptr += sprintf(ptr, "%02x", config.airplay_pk[pk_index]);
   *ptr = '\0';
-  config.pk_string = strdup(buf);
+  config.pk_string = xstrdup(buf);
 
   // the features code is a 64-bit number, but in the mDNS advertisement, the least significant 32
   // bit are given first for example, if the features number is 0x1C340405F4A00, it will be given as
@@ -2093,17 +2093,17 @@ int parse_options(int argc, char **argv) {
     strcpy(temp_metadata_pipe_name, "/tmp/");
     strcat(temp_metadata_pipe_name, config.appName);
     strcat(temp_metadata_pipe_name, "-metadata");
-    config.metadata_pipename = strdup(temp_metadata_pipe_name);
+    config.metadata_pipename = xstrdup(temp_metadata_pipe_name);
     debug(2, "default metadata_pipename is \"%s\".", temp_metadata_pipe_name);
   }
 #endif
 
   /* if the regtype hasn't been set, do it now */
   if (config.regtype == NULL)
-    config.regtype = strdup("_raop._tcp");
+    config.regtype = xstrdup("_raop._tcp");
 #ifdef CONFIG_AIRPLAY_2
   if (config.regtype2 == NULL)
-    config.regtype2 = strdup("_airplay._tcp");
+    config.regtype2 = xstrdup("_airplay._tcp");
 #endif
 
   if (tdebuglev != 0)
@@ -2205,7 +2205,7 @@ int parse_options(int argc, char **argv) {
   // mqtt topic was not set. As we have the service name just now, set it
   if (config.mqtt_topic == NULL) {
     int topic_length = 1 + strlen(config.service_name) + 1;
-    char *topic = malloc(topic_length + 1);
+    char *topic = xmalloc(topic_length + 1);
     snprintf(topic, topic_length, "/%s/", config.service_name);
     config.mqtt_topic = topic;
   }
@@ -2227,7 +2227,7 @@ int parse_options(int argc, char **argv) {
   if (config.piddir)
     use_this_pid_dir = config.piddir;
   if (use_this_pid_dir)
-    config.computed_piddir = strdup(use_this_pid_dir);
+    config.computed_piddir = xstrdup(use_this_pid_dir);
 #endif
   return optind + 1;
 }
@@ -3387,20 +3387,21 @@ int main(int argc, char **argv) {
 #else
               uint64_t channel_index;
               for (channel_index = 0; ((channel_index < 64) && (found == 0)); channel_index++) {
-                found = ((av_get_channel_name(1 << channel_index) != NULL) &&
-                         (strcmp(channel_id, av_get_channel_name(1 << channel_index)) == 0));
+                found =
+                    ((av_get_channel_name((uint64_t)1 << channel_index) != NULL) &&
+                     (strcmp(channel_id, av_get_channel_name((uint64_t)1 << channel_index)) == 0));
               }
 #endif
             }
             if (found != 0) {
-              config.output_channel_map[i] = strdup(channel_id);
+              config.output_channel_map[i] = xstrdup(channel_id);
               debug(2, "output channel %d is \"%s\".", i, config.output_channel_map[i]);
             } else {
 
               warn("during channel mapping, \"%s\" was not recognised as a channel name -- as a "
                    "result, output channel %d will be silent.",
                    channel_id, i);
-              config.output_channel_map[i] = strdup("--");
+              config.output_channel_map[i] = xstrdup("--");
             }
             config.output_channel_map_size++;
           }
@@ -3614,7 +3615,12 @@ int main(int argc, char **argv) {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState); // make this un-cancellable
     soxr_time_check_thread = malloc(sizeof(pthread_t));
     if (soxr_time_check_thread != NULL) {
-      named_pthread_create(soxr_time_check_thread, NULL, &soxr_time_check, NULL, "soxr_checker");
+      if (named_pthread_create(soxr_time_check_thread, NULL, &soxr_time_check, NULL,
+                               "soxr_checker") != 0) {
+        debug(1, "couldn't start the soxr_checker");
+        free(soxr_time_check_thread); // so nothing tries to cancel or join it
+        soxr_time_check_thread = NULL;
+      }
     } else {
       debug(1, "couldn't get memory to start the soxr_checker");
     }
@@ -3765,7 +3771,8 @@ int main(int argc, char **argv) {
   debug(4, "create an RTSP listener");
   // note: the Avahi Threaded Poll thread will be named after whatever name you use here too, so
   // you'll see two threads named "listener" or whatever...
-  named_pthread_create(&rtsp_listener_thread, NULL, &rtsp_listen_loop, NULL, "listener");
+  if (named_pthread_create(&rtsp_listener_thread, NULL, &rtsp_listen_loop, NULL, "listener") != 0)
+    die("could not create the rtsp_listen_loop thread.");
   atexit(exit_rtsp_listener);
 
   // wait forever...

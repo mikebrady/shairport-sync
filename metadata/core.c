@@ -253,7 +253,7 @@ int send_metadata_to_queue(pc_queue *queue, const uint32_t type, const uint32_t 
     msg_retain(pack.carrier);
   } else {
     if (data)
-      pack.data = memdup(data, length); // only if it's not a null
+      pack.data = xmemdup(data, length); // only if it's not a null
   }
 
   // debug(1, "send_metadata_to_queue %x/%x", type, code);

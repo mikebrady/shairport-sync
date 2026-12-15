@@ -182,6 +182,8 @@ plist_t destinationArchive(const char *deviceUUID) {
   uint32_t bplist_len = 0;
   plist_to_bin(archive_plist, &bplist_buf, &bplist_len);
   plist_free(archive_plist);
+  if (bplist_buf == NULL)
+    debug(1, "could not encode the destination archive as a binary plist.");
 
   plist_t reply = plist_new_data(bplist_buf, bplist_len);
   free(bplist_buf);

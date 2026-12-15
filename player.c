@@ -819,7 +819,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
             strcat(resampler_channel_list, "\", \"");
           }
           strcat(resampler_channel_list, buffer);
-          resampler_channels[resampler_channels_found].name = strdup(buffer);
+          resampler_channels[resampler_channels_found].name = xstrdup(buffer);
           resampler_channels_found++;
         }
       }
@@ -846,8 +846,11 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
         } else {
           strcat(resampler_channel_list, "\", \"");
         }
-        strcat(resampler_channel_list, av_get_channel_name(1 << c));
-        resampler_channels[resampler_channels_found].name = strdup(av_get_channel_name(1 << c));
+        const char *channel_name = av_get_channel_name((uint64_t)1 << c);
+        if (channel_name == NULL)
+          channel_name = "?";
+        strcat(resampler_channel_list, channel_name);
+        resampler_channels[resampler_channels_found].name = xstrdup(channel_name);
         resampler_channels_found++;
       }
       mask = mask << 1;
@@ -895,15 +898,15 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
         // if a channel map is given
         if (config.output_channel_map_size != 0) {
           for (c = 0; c < config.output_channel_map_size; c++) {
-            output_channels[c].name = strdup(config.output_channel_map[c]);
+            output_channels[c].name = xstrdup(config.output_channel_map[c]);
           }
         } else if (output_device_channel_map != NULL) { // if there is a device channel map...
-          char *device_channels = strdup(output_device_channel_map);
+          char *device_channels = xstrdup(output_device_channel_map);
           char delim[] = " ";
           char *ptr = strtok(device_channels, delim);
           c = 0;
           while (ptr != NULL) {
-            output_channels[c].name = strdup(ptr);
+            output_channels[c].name = xstrdup(ptr);
             if (strcasecmp(ptr, "UNKNOWN") == 0)
               output_channel_map_faulty = 1;
             ptr = strtok(NULL, delim);
@@ -1224,7 +1227,7 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
     ssize_t sample_buffer_size = conn->resampler_output_bytes_per_sample *
                                  CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                                  samples_generated;
-    void *sample_buffer = malloc(sample_buffer_size);
+    void *sample_buffer = xmalloc(sample_buffer_size);
 
     memset(sample_buffer, 0, sample_buffer_size); // silence
 
@@ -1604,7 +1607,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
       // It always has a length of 352 frames per packet.
       // And it's always 16-bit interleaved stereo.
       uint8_t *data_to_use = data;
-      uint8_t *intermediate_buffer = malloc(len); // encryption is not compression...
+      uint8_t *intermediate_buffer = xmalloc(len); // encryption is not compression...
 
       // decrypt it if necessary
       if (conn->stream.encrypted) {
@@ -3793,12 +3796,15 @@ void *player_thread_func(void *arg) {
 #endif
     debug(3, "Connection %d: creating audio/contol/timing threads.", conn->connection_number);
     // create and start the timing, control and audio receiver threads
-    named_pthread_create(&conn->rtp_audio_thread, NULL, &rtp_audio_receiver, (void *)conn,
-                         "ap1_audio_%d", conn->connection_number);
-    named_pthread_create(&conn->rtp_control_thread, NULL, &rtp_control_receiver, (void *)conn,
-                         "ap1_control_%d", conn->connection_number);
-    named_pthread_create(&conn->rtp_timing_thread, NULL, &rtp_timing_receiver, (void *)conn,
-                         "ap1_tim_rcv_%d", conn->connection_number);
+    if (named_pthread_create(&conn->rtp_audio_thread, NULL, &rtp_audio_receiver, (void *)conn,
+                             "ap1_audio_%d", conn->connection_number) != 0)
+      die("could not create the rtp_audio_receiver thread.");
+    if (named_pthread_create(&conn->rtp_control_thread, NULL, &rtp_control_receiver, (void *)conn,
+                             "ap1_control_%d", conn->connection_number) != 0)
+      die("could not create the rtp_control_receiver thread.");
+    if (named_pthread_create(&conn->rtp_timing_thread, NULL, &rtp_timing_receiver, (void *)conn,
+                             "ap1_tim_rcv_%d", conn->connection_number) != 0)
+      die("could not create the rtp_timing_receiver thread.");
 
 #ifdef CONFIG_AIRPLAY_2
   }
@@ -4770,8 +4776,8 @@ void *player_thread_func(void *arg) {
 #endif
                 ) {
 
-                  float (*fbufs)[inframe->length] =
-                      malloc(conn->input_num_channels * sizeof(*fbufs));
+                  float(*fbufs)[inframe->length] =
+                      xmalloc(conn->input_num_channels * sizeof(*fbufs));
                   // debug(1, "size of array allocated is %d bytes.", conn->input_num_channels *
                   // sizeof(*fbufs));
                   int32_t *tbuf32 = conn->tbuf;

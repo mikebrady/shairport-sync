@@ -63,7 +63,8 @@ void *exit_manager(__attribute__((unused)) void *arg) {
 
 void exit_init() {
   memset(&exit_manager_thread, 0, sizeof(pthread_t));
-  named_pthread_create(&exit_manager_thread, NULL, &exit_manager, NULL, "exit_manager");
+  if (named_pthread_create(&exit_manager_thread, NULL, &exit_manager, NULL, "exit_manager") != 0)
+    die("could not create the exit_manager thread.");
 }
 
 void exit_request(const int exit_status_requested) {

@@ -762,12 +762,14 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
       int warning_message_sent = 0;
 
       if (msg_size > buflen) {
-        buf = realloc(buf, msg_size + 1);
-        if (buf == NULL) {
+        // keep the old buffer if this fails, so that it is still freed on the way out
+        char *bigger_buf = realloc(buf, msg_size + 1);
+        if (bigger_buf == NULL) {
           warn("Connection %d: too much content.", conn->connection_number);
           reply = rtsp_read_request_response_error;
           // goto shutdown;
         } else {
+          buf = bigger_buf;
           debug(4, "buf is reallocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
           buflen = msg_size;
         }
@@ -1087,7 +1089,7 @@ void handle_record(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) 
     }
   } else {
     warn("Connection %d RECORD received without having the player (no ANNOUNCE?)",
-         conn->connection_number);
+         conn != NULL ? conn->connection_number : 0);
     resp->respcode = 451;
   }
 }
@@ -1399,16 +1401,17 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
     generateTxtDataValueInfo(conn, &txtData, &txtDataLength);
     plist_dict_set_item(response_plist, "txtAirPlay", plist_new_data(txtData, txtDataLength));
     free(txtData);
-    plist_to_bin(response_plist, &resp->content, &resp->contentlength);
-    if (resp->contentlength == 0)
+    if (msg_set_plist_content(conn, resp, response_plist) == 0) {
+      resp->respcode = 200;
+    } else {
       debug(1, "GET /info Stage 1: response bplist not created!");
+      resp->respcode = 500;
+    }
     plist_free(response_plist);
     /*
         free(qualifier_response_data);
     */
 
-    msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
-    resp->respcode = 200;
     debug_log_rtsp_message(3, "GET /info Stage 1 Response:", resp);
     return;
 
@@ -1426,10 +1429,8 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
     generateTxtDataValueInfo(conn, &txtData, &txtDataLength);
     plist_dict_set_item(response_plist, "txtAirPlay", plist_new_data(txtData, txtDataLength));
     free(txtData);
-    plist_to_bin(response_plist, &resp->content, &resp->contentlength);
+    resp->respcode = (msg_set_plist_content(conn, resp, response_plist) == 0) ? 200 : 500;
     plist_free(response_plist);
-    msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
-    resp->respcode = 200;
     debug_log_rtsp_message(3, "GET /info Stage 2 Response", resp);
     return;
   }
@@ -1689,7 +1690,7 @@ static struct pairings *pairing_find(const char *device_id) {
 }
 
 static void pairing_add(uint8_t public_key[32], const char *device_id) {
-  struct pairings *pairing = calloc(1, sizeof(struct pairings));
+  struct pairings *pairing = xcalloc(1, sizeof(struct pairings));
   snprintf(pairing->device_id, sizeof(pairing->device_id), "%s", device_id);
   memcpy(pairing->public_key, public_key, sizeof(pairing->public_key));
 
@@ -1918,7 +1919,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
       debug(1, "Error setting up rtsp control channel ciphering");
       goto out;
     }
-    conn->ap2_pairing_context.control_cipher_bundle.description = strdup("Control Stream");
+    conn->ap2_pairing_context.control_cipher_bundle.description = xstrdup("Control Stream");
 
     conn->ap2_pairing_context.event_cipher_bundle.cipher_ctx =
         pair_cipher_new(PAIR_SERVER_HOMEKIT, 4, conn->pair_setup_result->shared_secret,
@@ -1928,7 +1929,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
       debug(1, "Error setting up rtsp event channel ciphering");
       goto out;
     }
-    conn->ap2_pairing_context.event_cipher_bundle.description = strdup("Event Stream");
+    conn->ap2_pairing_context.event_cipher_bundle.description = xstrdup("Event Stream");
   }
 
 out:
@@ -2015,11 +2016,11 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
     len = sizeof(server_fp_reply1) - 1;
 
     if (req->content[mode_pos] == 0)
-      response = memdup(server_fp_reply1, len);
+      response = xmemdup(server_fp_reply1, len);
     if (req->content[mode_pos] == 1)
-      response = memdup(server_fp_reply2, len);
+      response = xmemdup(server_fp_reply2, len);
     if (req->content[mode_pos] == 2)
-      response = memdup(server_fp_reply3, len);
+      response = xmemdup(server_fp_reply3, len);
     if (req->content[mode_pos] == 3)
       response = memdup(server_fp_reply4, len);
 
@@ -2113,10 +2114,10 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
   // if (config.enable_HK_Access_Control != existingEnable_HK_Access_Control) {
   //   mdns_update_service_records(principal_conn);
   // }
-  plist_to_bin(response_plist, &resp->content, &resp->contentlength);
+  if (msg_set_plist_content(conn, resp, response_plist) != 0)
+    resp->respcode = 500;
   plist_free(response_plist);
 
-  msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
   debug_log_rtsp_message_conn(conn, 4, "POST /configure response:", resp);
 }
 
@@ -2159,12 +2160,12 @@ void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message 
     plist_t response_plist = plist_new_dict();
     plist_dict_set_item(response_plist, "streams", array_plist);
 
-    plist_to_bin(response_plist, &resp->content, &resp->contentlength);
+    if (msg_set_plist_content(conn, resp, response_plist) != 0)
+      resp->respcode = 500;
     plist_free(response_plist);
     // plist_free(array_plist);
     // plist_free(payload_plist);
 
-    msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
     debug_log_rtsp_message(4, "FEEDBACK response:", resp);
   }
 }
@@ -2226,7 +2227,7 @@ void handle_post(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   if (hdr) {
     if (conn->ap2_client_name)
       free(conn->ap2_client_name);
-    conn->ap2_client_name = strdup(hdr);
+    conn->ap2_client_name = xstrdup(hdr);
   }
   
 #ifdef CONFIG_AIRPLAY_2
@@ -2433,8 +2434,8 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
     resp->respcode = 200;
 
   } else {
-    warn("Connection %d FLUSH %u received without having the player", conn->connection_number,
-         rtptime);
+    warn("Connection %d FLUSH %u received without having the player",
+         conn != NULL ? conn->connection_number : 0, rtptime);
     resp->respcode = 451;
   }
 }
@@ -2698,8 +2699,11 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                     "port",
                     conn->connection_number, lerr);
               }
-  
-              listen(conn->event_socket, 128); // ensure socket is open before telling client!
+
+              // ensure socket is open before telling client!
+              if (listen(conn->event_socket, 128) != 0)
+                die("SETUP on Connection %d: could not listen on the event port: error %d.",
+                    conn->connection_number, errno);
 
               debug_conn(2, conn, "TCP PTP event port opened: %u.", conn->local_event_port);
 
@@ -2712,8 +2716,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                 die("Couldn't allocate space for pthread_t");
   
               // Put the new event port information in the response...
-              named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
-                                   "ap2_ptp_evt_%d", conn->connection_number);
+              if (named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver,
+                                       (void *)conn, "ap2_ptp_evt_%d",
+                                       conn->connection_number) != 0)
+                die("could not create the ap2_event_receiver thread.");
               plist_dict_set_item(setupResponsePlist, "eventPort",
                                   plist_new_uint(conn->local_event_port));
               plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0)); // dummy
@@ -2728,8 +2734,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   
                 int oldState;
                 pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState); // make this un-cancellable
-                struct ifaddrs *addrs, *iap;
-                getifaddrs(&addrs);
+                struct ifaddrs *addrs = NULL, *iap;
+                // if the interfaces can't be listed, just offer the address already added
+                if (getifaddrs(&addrs) != 0) {
+                  debug_conn(1, conn, "SETUP: could not list the network interfaces: error %d.",
+                             errno);
+                  addrs = NULL;
+                }
                 for (iap = addrs; iap != NULL; iap = iap->ifa_next) {
                   // debug(1, "Interface index %d, name: \"%s\"",if_nametoindex(iap->ifa_name),
                   // iap->ifa_name);
@@ -2737,18 +2748,22 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                       ((iap->ifa_flags & IFF_LOOPBACK) == 0)) {
                     char buf[INET6_ADDRSTRLEN + 1]; // +1 for a NUL
                     memset(buf, 0, sizeof(buf));
+                    const char *address_string = NULL;
                     if (iap->ifa_addr->sa_family == AF_INET6) {
                       struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)(iap->ifa_addr);
-                      inet_ntop(AF_INET6, (void *)&addr6->sin6_addr, buf, sizeof(buf));
-                      plist_array_append_item(addresses, plist_new_string(buf));
-                    } else {
+                      address_string =
+                          inet_ntop(AF_INET6, (void *)&addr6->sin6_addr, buf, sizeof(buf));
+                    } else if (iap->ifa_addr->sa_family == AF_INET) {
                       struct sockaddr_in *addr = (struct sockaddr_in *)(iap->ifa_addr);
-                      inet_ntop(AF_INET, (void *)&addr->sin_addr, buf, sizeof(buf));
-                      plist_array_append_item(addresses, plist_new_string(buf));
+                      address_string =
+                          inet_ntop(AF_INET, (void *)&addr->sin_addr, buf, sizeof(buf));
                     }
+                    if (address_string != NULL)
+                      plist_array_append_item(addresses, plist_new_string(address_string));
                   }
                 }
-                freeifaddrs(addrs);
+                if (addrs != NULL)
+                  freeifaddrs(addrs);
                 pthread_setcancelstate(oldState, NULL);
                 // Add the newly created timingPeerInfo iin the response
                 plist_dict_set_item(timingPeerInfoPlist, "Addresses", addresses);
@@ -2778,8 +2793,11 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                   "port",
                   conn->connection_number, lerr);
             }
-  
-            listen(conn->event_socket, 128); // ensure socket is open before telling client
+
+            // ensure socket is open before telling client
+            if (listen(conn->event_socket, 128) != 0)
+              die("SETUP on Connection %d (RC): could not listen on the event port: error %d.",
+                  conn->connection_number, errno);
 
             debug_conn(2, conn, "SETUP (RC): TCP Remote Control event port opened: %u.",
                        conn->local_event_port);
@@ -2790,8 +2808,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             conn->rtp_event_thread = malloc(sizeof(pthread_t));
             if (conn->rtp_event_thread == NULL)
               die("Couldn't allocate space for pthread_t");
-            named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver, (void *)conn,
-                                 "ap2_rc_evt_%d", conn->connection_number);
+            if (named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver,
+                                     (void *)conn, "ap2_rc_evt_%d", conn->connection_number) != 0)
+              die("could not create the ap2_event_receiver thread.");
             plist_dict_set_item(setupResponsePlist, "eventPort",
                                 plist_new_uint(conn->local_event_port));
             debug_conn(2, conn, "SETUP: RemoteControl Only eventPort %u.", conn->local_event_port);
@@ -2922,8 +2941,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           }
           debug_conn(2, conn, "UDP control port opened: %u.", conn->local_ap2_control_port);
 
-          named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
-                               (void *)conn, "ap2_cn_%d", conn->connection_number);
+          if (named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
+                                   (void *)conn, "ap2_cn_%d", conn->connection_number) != 0)
+            die("could not create the rtp_ap2_control_receiver thread.");
           conn->rtp_ap2_control_thread_started = 1;
     
           // get the DACP-ID and Active Remote for remote control stuff
@@ -3006,8 +3026,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             debug_conn(2, conn, "UDP realtime audio port opened: %u.",
                        conn->local_realtime_audio_port);
 
-            named_pthread_create(&conn->rtp_realtime_audio_thread, NULL, &rtp_realtime_audio_receiver,
-                                 (void *)conn, "ap2_ra_%d", conn->connection_number);
+            if (named_pthread_create(&conn->rtp_realtime_audio_thread, NULL,
+                                     &rtp_realtime_audio_receiver, (void *)conn, "ap2_ra_%d",
+                                     conn->connection_number) != 0)
+              die("could not create the rtp_realtime_audio_receiver thread.");
             plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
             plist_dict_set_item(stream0dict, "dataPort",
                                 plist_new_uint(conn->local_realtime_audio_port));
@@ -3042,8 +3064,11 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                   "buffered_audio port",
                   conn->connection_number, err);
             }
-    
-            listen(conn->buffered_audio_socket, 128); // ensure it's open before telling the client
+
+            // ensure it's open before telling the client
+            if (listen(conn->buffered_audio_socket, 128) != 0)
+              die("SETUP on Connection %d: could not listen on the buffered audio port: error %d.",
+                  conn->connection_number, errno);
 
             debug_conn(2, conn, "TCP Buffered Audio port opened: %u.",
                        conn->local_buffered_audio_port);
@@ -3051,11 +3076,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             activity_monitor_signify_activity(1);
     
             // debug(1, "Connection %d: create rtp_buffered_audio_thread", conn->connection_number);
-    
-            named_pthread_create_with_priority(&conn->rtp_buffered_audio_thread, 2,
-                                               &rtp_buffered_audio_processor, (void *)conn, "ap2_ba_%d",
-                                               conn->connection_number);
-    
+
+            if (named_pthread_create_with_priority(&conn->rtp_buffered_audio_thread, 2,
+                                                   &rtp_buffered_audio_processor, (void *)conn,
+                                                   "ap2_ba_%d", conn->connection_number) != 0)
+              die("could not create the rtp_buffered_audio_processor thread.");
+
             plist_dict_set_item(stream0dict, "type", plist_new_uint(103));
             plist_dict_set_item(stream0dict, "dataPort",
                                 plist_new_uint(conn->local_buffered_audio_port));
@@ -3122,7 +3148,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                                   conn->pair_setup_result->shared_secret_len,
                                   salt_suffix); // last argument is the (possible) dynamic salt suffix
               if (conn->ap2_pairing_context.data_cipher_bundle.cipher_ctx != NULL) {
-                conn->ap2_pairing_context.data_cipher_bundle.description = strdup("DataStream");
+                conn->ap2_pairing_context.data_cipher_bundle.description = xstrdup("DataStream");
                 // get a port to use as an data port
                 // bind a new TCP port and get a socket
                 conn->local_data_port = 0; // any port
@@ -3135,8 +3161,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                       "port",
                       conn->connection_number, lerr);
                 }
-                listen(conn->data_socket,
-                       128); // open port for listening before telling the client about it!
+                // open port for listening before telling the client about it!
+                if (listen(conn->data_socket, 128) != 0)
+                  die("SETUP on Connection %d (RC): could not listen on the data port: error %d.",
+                      conn->connection_number, errno);
 
                 debug_conn(2, conn, "SETUP (RC): TCP Remote Control data port opened: %u.",
                            conn->local_data_port);
@@ -3182,9 +3210,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   }
 
   if (resp->respcode == 200) {
-    plist_to_bin(setupResponsePlist, &resp->content, &resp->contentlength);
+    if (msg_set_plist_content(conn, resp, setupResponsePlist) != 0)
+      resp->respcode = 500;
     plist_free(setupResponsePlist);
-    msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
   }
   plist_free(messagePlist);
 }
@@ -3300,7 +3328,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
     }
   } else {
     warn("Connection %d SETUP received without having the player (no ANNOUNCE?)",
-         conn->connection_number);
+         conn != NULL ? conn->connection_number : 0);
   }
   if (resp->respcode == 200) {
     do_pthread_setname(&conn->thread, "rtsp_1_%d", conn->connection_number);
@@ -3778,7 +3806,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
         }
         hdr = msg_get_header(req, "User-Agent");
         if (hdr) {
-          conn->UserAgent = strdup(hdr);
+          conn->UserAgent = xstrdup(hdr);
           debug_conn(2, conn, "play connection from user agent \"%s\".", hdr);
           // if the user agent is AirPlay and has a version number of 353 or less (from iOS 11.1,2)
           // use the older way of calculating the latency
@@ -3868,7 +3896,11 @@ static void apple_challenge(int lfd, rtsp_message *req, rtsp_message *resp) {
     return;
   SOCKADDR fdsa;
   socklen_t sa_len = sizeof(fdsa);
-  getsockname(lfd, (struct sockaddr *)&fdsa, &sa_len);
+  // the response includes this device's address, so it can't be made without it
+  if (getsockname(lfd, (struct sockaddr *)&fdsa, &sa_len) != 0) {
+    warn("could not get the local address to answer an Apple-Challenge: error %d.", errno);
+    return;
+  }
 
   int chall_len = 0;
   uint8_t *chall = base64_dec(hdr, &chall_len);
@@ -3931,9 +3963,9 @@ static char *make_nonce(void) {
   int lfd = open("/dev/urandom", O_RDONLY);
   if (lfd < 0)
     die("could not open /dev/urandom!");
-  // int ignore =
+  // the nonce is used for password authentication, so never use one that isn't fully random
   if (read(lfd, random, sizeof(random)) != sizeof(random))
-    debug(1, "Error reading /dev/urandom");
+    die("could not read enough random data from /dev/urandom for an authentication nonce.");
   safe_socket_close(&lfd);
   return base64_enc(random, 8); // returns a pointer to malloc'ed memory
 }
@@ -4600,10 +4632,14 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
           family = "IPv4";
         debug(1, "unable to listen on %s port %d. The error is: \"%s\".", family, config.port,
               strerror(errno));
+        safe_socket_close(&lfd); // don't leak the socket that couldn't be used
+      } else if (listen(lfd, 255) != 0) {
+        debug(1, "unable to listen on port %d: listen() failed with error %d: \"%s\".", config.port,
+              errno, strerror(errno));
+        safe_socket_close(&lfd);
       } else {
-        listen(lfd, 255);
         nsock++;
-        sockfd = realloc(sockfd, (nsock + 1) * sizeof(int));
+        sockfd = xrealloc(sockfd, (nsock + 1) * sizeof(int));
         sockfd[nsock] = lfd;
         sockfd[0] = nsock; // the first entry is the number of sockets in the array
       }

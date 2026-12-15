@@ -160,10 +160,10 @@ char *service_name(const char *raw_service_name) {
 
   char *i0;
   if (raw_service_name == NULL)
-    i0 = strdup("%H"); // default
+    i0 = xstrdup("%H"); // default
   else
-    i0 = strdup(raw_service_name); // this is the string provided in the configuration or on the
-                                   // command line.
+    i0 = xstrdup(raw_service_name); // this is the string provided in the configuration or on the
+                                    // command line.
   // here, do the substitutions for %h, %H, %v and %V
   char *i1 = str_replace(i0, "%h", hostname);
   if ((hostname[0] >= 'a') && (hostname[0] <= 'z'))

@@ -750,9 +750,9 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
   }
   debug_conn(3, conn, "MRP: source stream %d: answered with an empty plist.", sender_stream);
   plist_t empty = plist_new_dict();
-  plist_to_bin(empty, &resp->content, &resp->contentlength);
+  if (msg_set_plist_content(conn, resp, empty) != 0)
+    resp->respcode = 500;
   plist_free(empty);
-  msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
 }
 
 static void pt_forget_connection(rtsp_conn_info *conn) {

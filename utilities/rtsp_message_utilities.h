@@ -42,6 +42,9 @@ void _debug_print_msg_headers(rtsp_conn_info *conn, const char *filename, const 
 #ifdef CONFIG_AIRPLAY_2
 int rtsp_message_contains_plist(rtsp_message *message);
 plist_t plist_from_rtsp_content(rtsp_message *message);
+// Make a binary plist the content of a message, with the matching Content-Type header.
+// Returns 0 on success, or -1 (leaving the message unchanged) if the plist couldn't be encoded.
+int msg_set_plist_content(rtsp_conn_info *conn, rtsp_message *message, plist_t plist);
 void decodeAndLogPlist(int level, plist_t plist_to_log);
 #include <plist/plist.h>
 #ifdef HAVE_LIBPLIST_GE_2_3_0

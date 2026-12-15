@@ -27,6 +27,7 @@
 #include "rtsp_message_utilities.h"
 #include "../common.h"
 #include "../rtsp.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -90,8 +91,8 @@ int msg_add_header(rtsp_message *msg, char *name, char *value) {
     return 1;
   }
 
-  msg->name[msg->nheaders] = strdup(name);
-  msg->value[msg->nheaders] = strdup(value);
+  msg->name[msg->nheaders] = xstrdup(name);
+  msg->value[msg->nheaders] = xstrdup(value);
   msg->nheaders++;
 
   return 0;
@@ -163,6 +164,10 @@ void msg_free(rtsp_message **msgh) {
   pthread_mutex_unlock(&reference_counter_lock);
 }
 
+// The largest RTSP request content that will be accepted. This is a local limit, not one set by
+// the protocol; it's well above the largest content seen (e.g. cover art).
+#define RTSP_REQUEST_CONTENT_LIMIT (32L * 1024L * 1024L)
+
 int msg_handle_line(rtsp_message **pmsg, char *line) {
   rtsp_message *msg = *pmsg;
 
@@ -209,9 +214,22 @@ int msg_handle_line(rtsp_message **pmsg, char *line) {
     return -1;
   } else {
     char *cl = msg_get_header(msg, "Content-Length");
-    if (cl)
-      return atoi(cl);
-    else
+    if (cl) {
+      // the length comes from the client: accept only a plain, non-negative number of sensible
+      // size, so a bad one is answered with "400 Bad Request" instead of waiting for content
+      // that will never arrive
+      char *end = NULL;
+      errno = 0;
+      long length = strtol(cl, &end, 10);
+      while ((end != NULL) && ((*end == ' ') || (*end == '\t')))
+        end++;
+      if ((errno != 0) || (end == cl) || (end == NULL) || (*end != '\0') || (*cl == '-') ||
+          (*cl == '+') || (length < 0) || (length > RTSP_REQUEST_CONTENT_LIMIT)) {
+        debug(1, "invalid Content-Length: \"%s\".", cl);
+        goto fail;
+      }
+      return (int)length;
+    } else
       return 0;
   }
 
@@ -230,6 +248,23 @@ int rtsp_message_contains_plist(rtsp_message *message) {
       (strstr(message->content, "bplist00") == message->content))
     reply = 1;
   return reply;
+}
+
+int msg_set_plist_content(rtsp_conn_info *conn, rtsp_message *message, plist_t plist) {
+  char *bplist = NULL;
+  uint32_t bplist_length = 0;
+  // older versions of libplist return nothing from plist_to_bin, so check what it produced
+  plist_to_bin(plist, &bplist, &bplist_length);
+  if ((bplist == NULL) || (bplist_length == 0)) {
+    debug_conn(1, conn, "could not encode a binary plist for an RTSP message.");
+    free(bplist);
+    return -1;
+  }
+  free(message->content); // there shouldn't be any, but don't leak it if there is
+  message->content = bplist;
+  message->contentlength = bplist_length;
+  msg_add_header(message, "Content-Type", "application/x-apple-binary-plist");
+  return 0;
 }
 
 plist_t plist_from_rtsp_content(rtsp_message *message) {

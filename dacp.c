@@ -305,7 +305,7 @@ int dacp_send_command(const char *command, char **body, size_t *bodysize) {
 
             } else {
 
-              response.body = malloc(2048); // it can resize this if necessary
+              response.body = xmalloc(2048); // it can resize this if necessary
               response.malloced_size = 2048;
               pthread_cleanup_push(malloc_cleanup, &response.body);
 
@@ -466,7 +466,7 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
         (strncmp(metadata_store.client_ip, conn->client_ip_string, INET6_ADDRSTRLEN) != 0)) {
       if (metadata_store.client_ip)
         free(metadata_store.client_ip);
-      metadata_store.client_ip = strndup(conn->client_ip_string, INET6_ADDRSTRLEN);
+      metadata_store.client_ip = xstrndup(conn->client_ip_string, INET6_ADDRSTRLEN);
       debug(3, "MH Client IP set to: \"%s\"", metadata_store.client_ip);
       ch = 1;
     }
@@ -485,8 +485,8 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
     free(dacp_server.active_remote_id);
   if (conn->dacp_active_remote)
     dacp_server.active_remote_id =
-        strdup(conn->dacp_active_remote); // even if the dacp_id remains the same,
-                                          // the active remote will change.
+        xstrdup(conn->dacp_active_remote); // even if the dacp_id remains the same,
+                                           // the active remote will change.
   else
     dacp_server.active_remote_id = NULL;
 
@@ -1034,7 +1034,8 @@ void dacp_monitor_start() {
 
   memset(&dacp_server, 0, sizeof(dacp_server_record));
 
-  named_pthread_create(&dacp_monitor_thread, NULL, dacp_monitor_thread_code, NULL, "dacp");
+  if (named_pthread_create(&dacp_monitor_thread, NULL, dacp_monitor_thread_code, NULL, "dacp") != 0)
+    die("could not create the dacp_monitor_thread_code thread.");
   dacp_monitor_initialised = 1;
 }
 

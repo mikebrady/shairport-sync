@@ -118,13 +118,13 @@ void *rtp_buffered_audio_processor(void *arg) {
 
   pthread_t *buffered_reader_thread = malloc(sizeof(pthread_t));
   if (buffered_reader_thread == NULL)
-    debug(1, "cannot allocate a buffered_reader_thread!");
+    die("cannot allocate a buffered_reader_thread!");
   memset(buffered_reader_thread, 0, sizeof(pthread_t));
   pthread_cleanup_push(malloc_cleanup, &buffered_reader_thread);
 
   buffered_tcp_desc *buffered_audio = malloc(sizeof(buffered_tcp_desc));
   if (buffered_audio == NULL)
-    debug(1, "cannot allocate a buffered_tcp_desc!");
+    die("cannot allocate a buffered_tcp_desc!");
   // initialise the
 
   memset(buffered_audio, 0, sizeof(buffered_tcp_desc));
@@ -155,8 +155,9 @@ void *rtp_buffered_audio_processor(void *arg) {
 
   buffered_audio->sock_fd = conn->buffered_audio_socket;
 
-  named_pthread_create(buffered_reader_thread, NULL, &buffered_tcp_reader, buffered_audio,
-                       "ap2_buf_rdr_%d", conn->connection_number);
+  if (named_pthread_create(buffered_reader_thread, NULL, &buffered_tcp_reader, buffered_audio,
+                           "ap2_buf_rdr_%d", conn->connection_number) != 0)
+    die("could not create the buffered_tcp_reader thread.");
   pthread_cleanup_push(thread_cleanup, buffered_reader_thread);
 
   const size_t buffer_packet_size = 16 * 1024; // it looks as if 4096 is the largest size (?)

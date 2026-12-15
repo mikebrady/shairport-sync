@@ -42,6 +42,8 @@ char *generate_random_uuid() {
   uuid_generate_random(binuuid);
 
   char *uuid = malloc(UUID_STR_LEN + 1); // leave space for the NUL at the end
+  if (uuid == NULL)
+    die("could not allocate memory for a UUID string.");
   // Produces a UUID string at uuid consisting of lower-case letters
   uuid_unparse_lower(binuuid, uuid);
   return uuid;
