@@ -11,6 +11,17 @@ char *msg_get_header(rtsp_message *msg, char *name);
 // a description of the connection, for use in debug() messages. Do not free it.
 const char *get_connection_description(rtsp_conn_info *conn);
 
+// debug() with the connection's description in front of the message, e.g.
+//   debug_conn(2, conn, "RTSP closed by client.");
+// gives
+//   Connection 3 (AP2, awaiting stream setup, "Kitchen iPhone"): RTSP closed by client.
+// The description is only generated if the level is high enough for the message to be output.
+// conn may be NULL (it is described as "Connection (none)").
+void _debug_conn(const char *filename, const int linenumber, int level, rtsp_conn_info *conn,
+                 const char *format, ...) PRINTF_LIKE(5, 6);
+
+#define debug_conn(level, conn, ...) _debug_conn(__FILE__, __LINE__, level, conn, __VA_ARGS__)
+
 void _debug_log_rtsp_message(rtsp_conn_info *conn, const char *filename, const int linenumber,
                              int level, char *prompt, rtsp_message *message);
 

@@ -211,8 +211,7 @@ void cancel_all_RTSP_threads(airplay_stream_c stream_category, int except_this_o
       debug(2, "Connection %d: %s joining....", conns[i]->connection_number,
             get_category_string(conns[i]->airplay_stream_category));
       pthread_join(conns[i]->thread, NULL);
-      debug(2, "Connection %d: %s joined.", conns[i]->connection_number,
-            get_category_string(conns[i]->airplay_stream_category));
+      debug_conn(2, conns[i], "thread joined.");
       free(conns[i]);
       conns[i] = NULL;
     }
@@ -231,10 +230,9 @@ void cleanup_threads(void) {
   pthread_mutex_lock(&conns_lock);
   for (i = 0; i < nconns; i++) {
     if ((conns[i] != NULL) && (conns[i]->running == 0)) {
-      debug(4, "found RTSP connection thread %d in a non-running state.",
-            conns[i]->connection_number);
+      debug_conn(4, conns[i], "found its RTSP connection thread in a non-running state.");
       pthread_join(conns[i]->thread, &retval);
-      debug(4, "Connection %d: deleted in cleanup.", conns[i]->connection_number);
+      debug_conn(4, conns[i], "deleted in cleanup.");
       free(conns[i]);
       conns[i] = NULL;
     }
@@ -362,9 +360,8 @@ void release_play_lock(rtsp_conn_info *conn) {
       close_relays = clear_relay_flag();
 #endif
       mdns_update_service_records(principal_conn);
-      
-      debug(4, "Connection %d: (%s) has released play lock.", conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
+
+      debug_conn(4, conn, "has released play lock.");
     }
     principal_conn = NULL; // let it go
   }
@@ -393,23 +390,20 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
   int close_relays = 0;
 #endif
   if (conn != NULL) {
-    debug(2, "Connection %d: (%s) get_play_lock with allow_session_interruption of %d.",
-          conn->connection_number, get_category_string(conn->airplay_stream_category),
-          allow_session_interruption);
+    debug_conn(2, conn, "get_play_lock with allow_session_interruption of %d.",
+               allow_session_interruption);
 
     pthread_rwlock_wrlock(&principal_conn_lock);
     pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
 
     if (principal_conn == conn) {
-      debug(2, "Connection %d: (%s) already has principal_conn.", principal_conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
+      debug_conn(2, conn, "already has principal_conn.");
     } else {
       if (principal_conn != NULL)
         debug(2, "Connection %d: (%s) is requested to relinquish principal_conn.",
               principal_conn->connection_number,
-              get_category_string(conn->airplay_stream_category));
-      debug(2, "Connection %d: (%s) request to acquire principal_conn.", conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
+              get_category_string(principal_conn->airplay_stream_category));
+      debug_conn(2, conn, "request to acquire principal_conn.");
     }
 
     if (principal_conn == conn) {
@@ -430,12 +424,11 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
       response = play_lock_acquired_without_breaking_in;
     } else if (allow_session_interruption != 0) { // principal conn is not NULL,
       debug(4, "Connection %d: (%s) about to be terminated.", principal_conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
+            get_category_string(principal_conn->airplay_stream_category));
       rtsp_conn_info *previous_principal_conn = principal_conn;
       principal_conn = conn; // make the conn the new principal_conn
-      debug(4, "Connection %d: (%s) is pre-empting play lock from connection %d.",
-            conn->connection_number, get_category_string(conn->airplay_stream_category),
-            previous_principal_conn->connection_number);
+      debug_conn(4, conn, "is pre-empting play lock from connection %d.",
+                 previous_principal_conn->connection_number);
       terminate_conn(previous_principal_conn->connection_number);
       // config.airplay_statusflags |= (1 << 17); // ReceiverSessionIsActive
 #ifdef CONFIG_MRP_RELAY
@@ -454,8 +447,7 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
     }
     //    if ((principal_conn != NULL) && (response != play_lock_already_acquired))
     if (response != play_lock_already_acquired) {
-      debug(4, "Connection %d: (%s) has acquired play lock.", conn->connection_number,
-            get_category_string(conn->airplay_stream_category));
+      debug_conn(4, conn, "has acquired play lock.");
     }
     pthread_cleanup_pop(1); // release the principal_conn lock
 #ifdef CONFIG_MRP_RELAY
@@ -463,8 +455,7 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
       mrp_relay_close_all();
 #endif
   } else {
-    debug(1, "Connection %d: (%s) get_play_lock must have a non-NULL conn.",
-          conn->connection_number, get_category_string(conn->airplay_stream_category));
+    debug_conn(1, conn, "get_play_lock must have a non-NULL conn.");
   }
   return response;
 }
@@ -528,27 +519,18 @@ static size_t buf_remove(sized_buffer *buf, uint8_t *out, size_t out_len) {
   return bytes;
 }
 
-// A short description of a connection and of the channel being read, for messages:
-// e.g. Connection 7 (PTP, "Counter", Control Stream)
-static void read_encrypted_describe(rtsp_conn_info *conn, pair_cipher_bundle *ctx, char *out,
-                                    size_t out_len) {
-  snprintf(out, out_len, "Connection %d (%s, \"%s\", %s)", conn->connection_number,
-           get_category_string(conn->airplay_stream_category),
-           conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
-           ctx->description != NULL ? ctx->description : "?");
-}
+// The name of the channel being read, e.g. "Control Stream", for debug_conn() messages
+#define READ_ENCRYPTED_CHANNEL(ctx) ((ctx)->description != NULL ? (ctx)->description : "?")
 
 ssize_t read_encrypted(rtsp_conn_info *conn, int fd, pair_cipher_bundle *ctx, void *buf,
                        size_t count) {
   ssize_t response = 0;
-  char who[256];
-  read_encrypted_describe(conn, ctx, who, sizeof(who));
   // If there is leftover decoded content from the last pass just return that
   if (ctx->plaintext_read_buffer.length > 0) {
     response = buf_remove(&ctx->plaintext_read_buffer, buf, count);
     if (response == 0) {
-      debug(1, "%s: read_encrypted: return zero bytes from buffer of length: %zu.", who,
-            ctx->plaintext_read_buffer.length);
+      debug_conn(1, conn, "read_encrypted (%s): return zero bytes from buffer of length: %zu.",
+                 READ_ENCRYPTED_CHANNEL(ctx), ctx->plaintext_read_buffer.length);
     }
   } else {
 
@@ -560,14 +542,17 @@ ssize_t read_encrypted(rtsp_conn_info *conn, int fd, pair_cipher_bundle *ctx, vo
     do {
       response = read(fd, in, sizeof(in));
       if (response == 0) {
-        debug(2, "%s: read_encrypted: read() returns zero bytes -- connection is closed.", who);
+        debug_conn(2, conn,
+                   "read_encrypted (%s): read() returns zero bytes -- connection is closed.",
+                   READ_ENCRYPTED_CHANNEL(ctx));
       }
       if (response > 0) {
         buf_add(&ctx->encrypted_read_buffer, in, response);
         ssize_t consumed = pair_decrypt(&plain, &plain_len, ctx->encrypted_read_buffer.data,
                                         ctx->encrypted_read_buffer.length, ctx->cipher_ctx);
         if (consumed < 0) {
-          debug(1, "%s: read_encrypted: abnormal exit from pair_decrypt: %zd.", who, consumed);
+          debug_conn(1, conn, "read_encrypted (%s): abnormal exit from pair_decrypt: %zd.",
+                     READ_ENCRYPTED_CHANNEL(ctx), consumed);
           response = -1;
           errno = EBADMSG; // so the caller doesn't report a stale errno
         } else {
@@ -580,9 +565,9 @@ ssize_t read_encrypted(rtsp_conn_info *conn, int fd, pair_cipher_bundle *ctx, vo
       buf_add(&ctx->plaintext_read_buffer, plain, plain_len);
       response = buf_remove(&ctx->plaintext_read_buffer, buf, count);
       if ((response == 0) && (ctx->plaintext_read_buffer.length)) {
-        debug(1, "%s: read_encrypted: return zero bytes from buffer of length: %zu.", who,
-            ctx->plaintext_read_buffer.length);
-      }      
+        debug_conn(1, conn, "read_encrypted (%s): return zero bytes from buffer of length: %zu.",
+                   READ_ENCRYPTED_CHANNEL(ctx), ctx->plaintext_read_buffer.length);
+      }
     }
     pthread_cleanup_pop(1);
   }
@@ -631,7 +616,7 @@ ssize_t write_encrypted(int fd, pair_cipher_bundle *ctx, const void *buf, size_t
 ssize_t read_from_rtsp_connection(rtsp_conn_info *conn, void *buf, size_t count) {
   if (count == 0) {
     // A zero-length read would return 0, which the callers would take to mean "closed by the client".
-    debug(1, "Connection %d: asking to read zero bytes!", conn->connection_number);
+    debug_conn(1, conn, "asking to read zero bytes!");
     errno = EINVAL;
     return -1;
   }
@@ -656,20 +641,17 @@ ssize_t read_from_rtsp_connection(rtsp_conn_info *conn, void *buf, size_t count)
       int read_errno = errno;
       char errorstring[1024];
       strerror_r(read_errno, (char *)errorstring, sizeof(errorstring));
-      debug(1,
-            "Connection %d: read_from_rtsp_connection error %d \"%s\" attempting to read up to %zu "
-            "bytes.",
-            conn->connection_number, read_errno, errorstring, count);
+      debug_conn(1, conn,
+                 "read_from_rtsp_connection error %d \"%s\" attempting to read up to %zu bytes.",
+                 read_errno, errorstring, count);
       errno = read_errno; // strerror_r may have changed it
     } else if (result == 0) {
       // end of file: the client closed the connection. That is not an error, whatever errno holds.
-      debug(2, "Connection %d: end of file on the RTSP connection (closed by the client).",
-            conn->connection_number);
+      debug_conn(2, conn, "end of file on the RTSP connection (closed by the client).");
       errno = 0;
     }
   } else {
-    debug(1, "Connection %d: attempt to read from a closed RTSP connection.",
-          conn->connection_number);
+    debug_conn(1, conn, "attempt to read from a closed RTSP connection.");
   }
   return result;
 }
@@ -695,7 +677,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
   int release_buffer = 0;         // on exit, don't deallocate the buffer if everything was okay
   char *buf = malloc(buflen + 1); // add a NUL at the end
   if (buf == NULL) {
-    debug(1, "Connection %d: rtsp_read_request: can't get a buffer.", conn->connection_number);
+    debug_conn(1, conn, "rtsp_read_request: can't get a buffer.");
     reply = rtsp_read_request_response_error;
   } else {
     debug(4, "buf is allocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
@@ -706,7 +688,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
 
     while ((msg_size < 0) && (reply == rtsp_read_request_response_pending)) {
       if (conn->stop != 0) {
-        debug(3, "Connection %d: shutdown requested by client.", conn->connection_number);
+        debug_conn(3, conn, "shutdown requested by client.");
         reply = rtsp_read_request_response_immediate_shutdown_requested;
         // goto shutdown;
       } else {
@@ -718,29 +700,27 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
           // But it does seem as it it's not always sent, e.g. if another read() is outstanding (?)
           // EAGAIN seems to be simply from the read() request timing out.
           if (errno == ETIMEDOUT) {
-            debug(2,
-                  "Connection %d has disappeared. As Yeats almost said, \"Too long a "
-                  "silence / can make a stone "
-                  "of the heart\". ETIMEOUT",
-                  conn->connection_number);
+            debug_conn(2, conn,
+                       "the connection has disappeared. As Yeats almost said, \"Too long a silence "
+                       "/ can make a stone of the heart\". ETIMEOUT");
             reply = rtsp_read_request_response_immediate_shutdown_requested;
           } else if (nread == 0) {
             if (errno == 0) {
               // a blocking read that returns zero means eof -- implies connection closed by client
-              debug(2, "Connection %d: RTSP closed by client.", conn->connection_number);
+              debug_conn(2, conn, "RTSP closed by client.");
             } else {
               char errorstring[1024];
               strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-              debug(2, "Connection %d: RTSP port closed by client with error %d: \"%s\".",
-                    conn->connection_number, errno, (char *)errorstring);
+              debug_conn(2, conn, "RTSP port closed by client with error %d: \"%s\".", errno,
+                         (char *)errorstring);
             }
             safe_socket_close(&conn->fd); // close it from our end too...
             reply = rtsp_read_request_response_channel_closed;
           } else {
             char errorstring[1024];
             strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-            debug(1, "Connection %d: rtsp_read_request_response_read_error %d: \"%s\".",
-                  conn->connection_number, errno, (char *)errorstring);
+            debug_conn(1, conn, "rtsp_read_request_response_read_error %d: \"%s\".", errno,
+                       (char *)errorstring);
             reply = rtsp_read_request_response_read_error;
           }
           // goto shutdown;
@@ -762,8 +742,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
                  (next = nextline(buf, inbuf))) {
             msg_size = msg_handle_line(the_packet, buf);
             if (!(*the_packet)) {
-              debug(1, "Connection %d: rtsp_read_request can't find an RTSP header.",
-                    conn->connection_number);
+              debug_conn(1, conn, "rtsp_read_request can't find an RTSP header.");
               reply = rtsp_read_request_response_bad_packet;
               // goto shutdown;
             } else {
@@ -831,31 +810,29 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
             // But it does seem as it it's not always sent, e.g. if another read() is outstanding
             // (?) EAGAIN seems to be simply from the read() request timing out.
             if (errno == ETIMEDOUT) {
-              debug(1,
-                    "Connection %d has disappeared. As Yeats almost said, \"Too long a "
-                    "silence / can make a stone "
-                    "of the heart\". ETIMEOUT",
-                    conn->connection_number);
+              debug_conn(1, conn,
+                         "the connection has disappeared. As Yeats almost said, \"Too long a "
+                         "silence / can make a stone of the heart\". ETIMEOUT");
               reply = rtsp_read_request_response_immediate_shutdown_requested;
               // Note: the socket will be closed when the thread exits
             } else if (nread == 0) {
               if (errno == 0) {
                 // a blocking read that returns zero means eof -- implies connection closed by
                 // client
-                debug(1, "Connection %d closed by client.", conn->connection_number);
+                debug_conn(1, conn, "closed by client.");
               } else {
                 char errorstring[1024];
                 strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-                debug(1, "Connection %d closed by client with error %d: \"%s\".",
-                      conn->connection_number, errno, (char *)errorstring);
+                debug_conn(1, conn, "closed by client with error %d: \"%s\".", errno,
+                           (char *)errorstring);
               }
               reply = rtsp_read_request_response_channel_closed;
               // Note: the socket will be closed when the thread exits
             } else {
               char errorstring[1024];
               strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-              debug(1, "Connection %d: rtsp_read_request_response_read_error %d: \"%s\".",
-                    conn->connection_number, errno, (char *)errorstring);
+              debug_conn(1, conn, "rtsp_read_request_response_read_error %d: \"%s\".", errno,
+                         (char *)errorstring);
               reply = rtsp_read_request_response_read_error;
             }
             // goto shutdown;
@@ -906,14 +883,14 @@ static int response_header_append(rtsp_conn_info *conn, int stage, char *headers
   int n = vsnprintf(headers + *length, available, format, args);
   va_end(args);
   if (n < 0) {
-    debug(1, "Connection %d: RTSP response header formatting failed at stage %d.",
-          conn->connection_number, stage);
+    debug_conn(1, conn, "RTSP response header formatting failed at stage %d.", stage);
     return -1;
   }
   if ((size_t)n >= available) {
-    debug(1, "Connection %d: Attempted to write overlong RTSP packet %d -- header bytes: "
-             "%zu, next field requires: %d, available: %zu, header buffer size: %u.",
-          conn->connection_number, stage, *length, n, available, RTSP_RESPONSE_HEADER_LIMIT);
+    debug_conn(1, conn,
+               "Attempted to write overlong RTSP packet %d -- header bytes: %zu, next field "
+               "requires: %d, available: %zu, header buffer size: %u.",
+               stage, *length, n, available, RTSP_RESPONSE_HEADER_LIMIT);
     return -1;
   }
   *length += (size_t)n;
@@ -926,13 +903,13 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
   unsigned int i;
 
   if (resp->nheaders > sizeof(resp->name) / sizeof(resp->name[0])) {
-    debug(1, "Connection %d: Invalid RTSP response: header count %u exceeds capacity %zu.",
-          conn->connection_number, resp->nheaders, sizeof(resp->name) / sizeof(resp->name[0]));
+    debug_conn(1, conn, "Invalid RTSP response: header count %u exceeds capacity %zu.",
+               resp->nheaders, sizeof(resp->name) / sizeof(resp->name[0]));
     return -1;
   }
   if ((resp->contentlength != 0) && (resp->content == NULL)) {
-    debug(1, "Connection %d: Invalid RTSP response: body is NULL with length %" PRIu32 ".",
-          conn->connection_number, resp->contentlength);
+    debug_conn(1, conn, "Invalid RTSP response: body is NULL with length %" PRIu32 ".",
+               resp->contentlength);
     return -1;
   }
 
@@ -986,8 +963,8 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
              (strcasecmp(name, "Transfer-Encoding") == 0))
       reason = "conflicting framing header";
     if (reason != NULL) {
-      debug(1, "Connection %d: Invalid RTSP response header %u (\"%s\"): %s.",
-            conn->connection_number, i, (name == NULL) ? "(null)" : name, reason);
+      debug_conn(1, conn, "Invalid RTSP response header %u (\"%s\"): %s.", i,
+                 (name == NULL) ? "(null)" : name, reason);
       return -1;
     }
     if (response_header_append(conn, 1, headers, &header_length, "%s: %s\r\n", name, value) != 0)
@@ -1001,16 +978,17 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
 
   // Enforce the packet limit by subtraction, so header_length + contentlength cannot wrap.
   if (resp->contentlength > RTSP_RESPONSE_PACKET_LIMIT - header_length) {
-    debug(1, "Connection %d: Attempted to write overlong RTSP packet 3 -- header bytes: "
-             "%zu, body bytes: %" PRIu32 ", packet limit: %u.",
-          conn->connection_number, header_length, resp->contentlength, RTSP_RESPONSE_PACKET_LIMIT);
+    debug_conn(
+        1, conn,
+        "Attempted to write overlong RTSP packet 3 -- header bytes: %zu, body bytes: %" PRIu32
+        ", packet limit: %u.",
+        header_length, resp->contentlength, RTSP_RESPONSE_PACKET_LIMIT);
     return -3;
   }
   size_t packet_length = header_length + (size_t)resp->contentlength;
   char *pkt = malloc(packet_length);
   if (pkt == NULL) {
-    debug(1, "Connection %d: Could not allocate %zu bytes for RTSP response.",
-          conn->connection_number, packet_length);
+    debug_conn(1, conn, "Could not allocate %zu bytes for RTSP response.", packet_length);
     return -3;
   }
   memcpy(pkt, headers, header_length);
@@ -1040,9 +1018,10 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
         int error = (reply < 0) ? errno : 0; // errno is only meaningful if write() failed
         char errorstring[1024];
         strerror_r(error, errorstring, sizeof(errorstring));
-        debug(1, "Connection %d: msg_write_response error -- socket %d: write returned %zd, "
-                 "error %d: \"%s\". Requested bytes: %zu, written: %zu.",
-              conn->connection_number, conn->fd, reply, error, errorstring, packet_length, sent);
+        debug_conn(1, conn,
+                   "msg_write_response error -- socket %d: write returned %zd, error %d: \"%s\". "
+                   "Requested bytes: %zu, written: %zu.",
+                   conn->fd, reply, error, errorstring, packet_length, sent);
         result = (reply < 0) ? -4 : -5;
         break;
       }
@@ -1056,8 +1035,7 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
 #ifdef CONFIG_AIRPLAY_2
 void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *req,
                      rtsp_message *resp) {
-  debug(3, "Connection %d: RECORD (AP2) on %s", conn->connection_number,
-        get_category_string(conn->airplay_stream_category));
+  debug_conn(3, conn, "RECORD (AP2)");
   debug_log_rtsp_message_conn(conn, 3, "RECORD (AP2) incoming message", req);
   msg_add_header(resp, "Audio-Latency", "0");
 #ifdef CONFIG_MRP_RELAY
@@ -1068,7 +1046,7 @@ void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *r
 #endif
 
 void handle_record(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d: RECORD", conn->connection_number);
+  debug_conn(4, conn, "RECORD");
   if ((conn != NULL) && (principal_conn == conn)) {
     if (conn->player_thread)
       warn("Connection %d: RECORD: Duplicate RECORD message -- ignored", conn->connection_number);
@@ -1348,16 +1326,14 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
         hdr = hdr + strlen("AirPlay/");
         // double airplay_version = 0.0;
         // airplay_version = atof(hdr);
-        debug(3, "Connection %d: GET_INFO: Source AirPlay Version is: %s.", conn->connection_number,
-              hdr);
+        debug_conn(3, conn, "GET_INFO: Source AirPlay Version is: %s.", hdr);
       }
     }
 
     // in Stage 1, look for the DACP and Active-Remote
     char *ar = msg_get_header(req, "Active-Remote");
     if (ar) {
-      debug(3, "Connection %d: GET /info -- Active-Remote string seen: \"%s\".",
-            conn->connection_number, ar);
+      debug_conn(3, conn, "GET /info -- Active-Remote string seen: \"%s\".", ar);
       // get the active remote
       if (conn->dacp_active_remote) // this is in case SETUP was previously called
         free(conn->dacp_active_remote);
@@ -1366,8 +1342,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
       send_metadata('ssnc', 'acre', ar, strlen(ar), req, 1);
 #endif
     } else {
-      debug(3, "Connection %d: GET /info -- doesn't include  Active-Remote information.",
-            conn->connection_number);
+      debug_conn(3, conn, "GET /info -- doesn't include  Active-Remote information.");
       if (conn->dacp_active_remote) { // this is in case GET /info was previously called
         free(conn->dacp_active_remote);
         conn->dacp_active_remote = NULL;
@@ -1376,8 +1351,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
 
     ar = msg_get_header(req, "DACP-ID");
     if (ar) {
-      debug(3, "Connection %d: GET /info -- DACP-ID string seen: \"%s\".", conn->connection_number,
-            ar);
+      debug_conn(3, conn, "GET /info -- DACP-ID string seen: \"%s\".", ar);
       if (conn->dacp_id) // this is in case SETUP was previously called
         free(conn->dacp_id);
       conn->dacp_id = strdup(ar);
@@ -1385,8 +1359,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
       send_metadata('ssnc', 'daid', ar, strlen(ar), req, 1);
 #endif
     } else {
-      debug(3, "Connection %d: GET /info -- doesn't include DACP-ID string information.",
-            conn->connection_number);
+      debug_conn(3, conn, "GET /info -- doesn't include DACP-ID string information.");
       if (conn->dacp_id) { // this is in case GET /info was previously called
         free(conn->dacp_id);
         conn->dacp_id = NULL;
@@ -1463,8 +1436,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
 }
 
 void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(3, "Connection %d: FLUSHBUFFERED %s : Content-Length %d", conn->connection_number,
-        req->path, req->contentlength);
+  debug_conn(3, conn, "FLUSHBUFFERED %s : Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(3, "FLUSHBUFFERED request", req);
 
   uint64_t flushFromSeq = 0;
@@ -1519,10 +1491,10 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
       conn->ap2_immediate_flush_requested = 1;
       conn->ap2_immediate_flush_until_sequence_number = flushUntilSeq & 0x7fffff;
       conn->ap2_immediate_flush_until_rtp_timestamp = flushUntilTS;
-      debug(2,
-            "Connection %d: immediate flush request created: flushUntilTS: %" PRIu64
-            ", flushUntilSeq: %" PRIu64 ".",
-            conn->connection_number, flushUntilTS, flushUntilSeq & 0x7fffff);
+      debug_conn(2, conn,
+                 "immediate flush request created: flushUntilTS: %" PRIu64
+                 ", flushUntilSeq: %" PRIu64 ".",
+                 flushUntilTS, flushUntilSeq & 0x7fffff);
       conn->ap2_play_enabled = 0; // stop trying to play audio
 #ifdef CONFIG_METADATA
       reset_input_bitrate(conn);
@@ -1551,13 +1523,12 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
         conn->ap2_deferred_flush_requests[i].flushFromTS = flushFromTS;
         conn->ap2_deferred_flush_requests[i].flushUntilSeq = flushUntilSeq & 0x7fffff;
         conn->ap2_deferred_flush_requests[i].flushUntilTS = flushUntilTS;
-        debug(2,
-              "Connection %d: deferred flush request created: flushFromSeq: %" PRIu64
-              ", flushUntilSeq: %" PRIu64 ".",
-              conn->connection_number, flushFromSeq, flushUntilSeq);
+        debug_conn(2, conn,
+                   "deferred flush request created: flushFromSeq: %" PRIu64
+                   ", flushUntilSeq: %" PRIu64 ".",
+                   flushFromSeq, flushUntilSeq);
       } else {
-        debug(1, "Connection %d: no more room for deferred flush request records",
-              conn->connection_number);
+        debug_conn(1, conn, "no more room for deferred flush request records");
       }
     }
 
@@ -1569,8 +1540,7 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
 }
 
 void handle_setrate(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(1, "Connection %d: SETRATE %s : Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(1, conn, "SETRATE %s : Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(1, "SETRATE request -- unimplemented", req);
   resp->respcode = 501; // Not Implemented
 }
@@ -1582,8 +1552,7 @@ void handle_unimplemented_ap1(__attribute((unused)) rtsp_conn_info *conn, rtsp_m
 }
 
 void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d: SETRATEANCHORI %s :: Content-Length %d", conn->connection_number,
-        req->path, req->contentlength);
+  debug_conn(4, conn, "SETRATEANCHORI %s :: Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "SETRATEANCHORI", req);
   plist_t messagePlist = plist_from_rtsp_content(req);
 
@@ -1641,8 +1610,8 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
       if ((rate & 1) != 0) {
         ptp_send_control_message_string(
             "B"); // signify clock dependability period is "B"eginning (or resuming)
-        debug(2, "Connection %d: SETRATEANCHORI Start playing, with anchor clock %" PRIx64 ".",
-              conn->connection_number, conn->networkTimeTimelineID);
+        debug_conn(2, conn, "SETRATEANCHORI Start playing, with anchor clock %" PRIx64 ".",
+                   conn->networkTimeTimelineID);
         activity_monitor_signify_activity(1);
 
 #ifdef CONFIG_METADATA
@@ -1652,7 +1621,7 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
       } else {
         reset_ptp_anchor_info(conn);
         ptp_send_control_message_string("P"); // signify play is "P"ausing
-        debug(2, "Connection %d: SETRATEANCHORI Pause playing.", conn->connection_number);
+        debug_conn(2, conn, "SETRATEANCHORI Pause playing.");
         conn->ap2_play_enabled = 0;
 #ifdef CONFIG_METADATA
         /* The TCP reader can remain asleep throughout a pause and resume. */
@@ -1678,8 +1647,7 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
 }
 
 void handle_get(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(3, "Connection %d: GET %s :: Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(3, conn, "GET %s :: Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(3, "GET request", req);
   if (strcmp(req->path, "/info") == 0) {
     handle_get_info(conn, req, resp);
@@ -1692,15 +1660,13 @@ void handle_get(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
 #else
 void handle_get(__attribute((unused)) rtsp_conn_info *conn, __attribute((unused)) rtsp_message *req,
                 __attribute((unused)) rtsp_message *resp) {
-  debug(1, "Connection %d: GET %s Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(1, conn, "GET %s Content-Length %d", req->path, req->contentlength);
   resp->respcode = 501; // 501 is not implemented
 }
 
 void handle_post(rtsp_conn_info *conn, rtsp_message *req,
                  __attribute((unused)) rtsp_message *resp) {
-  debug(1, "Connection %d: AP1 POST %s Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(1, conn, "AP1 POST %s Content-Length %d", req->path, req->contentlength);
   resp->respcode = 501; // 501 is not implemented
 }
 #endif
@@ -1785,8 +1751,7 @@ static void pairing_list_cb(pair_cb enum_cb, void *enum_cb_arg,
 
 void handle_pair_add(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                      rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": handle_pair_add", conn->connection_number,
-        conn->ap2_client_name);
+  debug_conn(4, conn, "handle_pair_add");
   debug_log_rtsp_message_conn(conn, 4, "pair-add request", req);
   uint8_t *body = NULL;
   size_t body_len = 0;
@@ -1805,8 +1770,7 @@ void handle_pair_add(rtsp_conn_info *conn __attribute__((unused)), rtsp_message 
 
 void handle_pair_list(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                       rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": handle_pair_list", conn->connection_number,
-        conn->ap2_client_name);
+  debug_conn(4, conn, "handle_pair_list");
   uint8_t *body = NULL;
   size_t body_len = 0;
   int ret = pair_list(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_list_cb, NULL,
@@ -1824,8 +1788,7 @@ void handle_pair_list(rtsp_conn_info *conn __attribute__((unused)), rtsp_message
 
 void handle_pair_remove(rtsp_conn_info *conn __attribute__((unused)), rtsp_message *req,
                         rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": handle_pair_remove", conn->connection_number,
-        conn->ap2_client_name);
+  debug_conn(4, conn, "handle_pair_remove");
   uint8_t *body = NULL;
   size_t body_len = 0;
   int ret = pair_remove(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_remove_cb, NULL,
@@ -1849,8 +1812,8 @@ void handle_pair_verify(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *r
     mstage = '0' + b[2];
   }
 
-  debug(4, "Connection %d from \"%s\": handle_pair_verify, stage M%c, Content-Length %d",
-        conn->connection_number, conn->ap2_client_name, mstage, req->contentlength);
+  debug_conn(4, conn, "handle_pair_verify, stage M%c, Content-Length %d", mstage,
+             req->contentlength);
   debug_log_rtsp_message_conn(conn, 2, "pair-verify request", req);
   int ret;
   uint8_t *body = NULL;
@@ -1902,8 +1865,7 @@ out:
 }
 
 void handle_pair_pin_start(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": handle_pair_pin_start, Content-Length %d",
-        conn->connection_number, conn->ap2_client_name, req->contentlength);
+  debug_conn(4, conn, "handle_pair_pin_start, Content-Length %d", req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "handle_pair_pin_start", req);
 
   uint8_t *body = NULL;
@@ -1917,15 +1879,13 @@ void handle_pair_pin_start(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
 }
 
 void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": handle_pair_setup, Content-Length %d",
-        conn->connection_number, conn->ap2_client_name, req->contentlength);
+  debug_conn(4, conn, "handle_pair_setup, Content-Length %d", req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "pair-setup request", req);
 
   int ret;
   uint8_t *body = NULL;
   size_t body_len = 0;
-  debug(3, "Connection %d: handle_pair_setup Content-Length %d", conn->connection_number,
-        req->contentlength);
+  debug_conn(3, conn, "handle_pair_setup Content-Length %d", req->contentlength);
   debug_log_rtsp_message(3, "handle_pair_setup", req);
 
   if (!conn->ap2_pairing_context.setup_ctx) {
@@ -1981,8 +1941,7 @@ out:
 
 void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message *req,
                      rtsp_message *resp) {
-  debug(3, "Connection %d from \"%s\": handle_fp_setup,", conn->connection_number,
-        conn->ap2_client_name);
+  debug_conn(3, conn, "handle_fp_setup,");
   // debug_log_rtsp_message_conn(conn, 2, "fp-setup request", req);
 
   /* Fairplay magic */
@@ -2101,8 +2060,7 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
 void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
                       rtsp_message *req __attribute__((unused)), rtsp_message *resp) {
 
-  debug(4, "Connection %d from \"%s\": POST %s Content-Length %d", conn->connection_number,
-        conn->ap2_client_name, req->path, req->contentlength);
+  debug_conn(4, conn, "POST %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "POST /configure req:", req);
 
   // int existingEnable_HK_Access_Control = config.enable_HK_Access_Control;
@@ -2164,8 +2122,7 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
 
 void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                      __attribute__((unused)) rtsp_message *resp) {
-  debug(4, "Connection %d from \"%s\": POST %s Content-Length %d", conn->connection_number,
-        conn->ap2_client_name, req->path, req->contentlength);
+  debug_conn(4, conn, "POST %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(4, NULL, req);
 
   int is_playing = 0;
@@ -2242,12 +2199,11 @@ void handle_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           metadata_hub_handle_command_plist(conn, command_dict);
           plist_free(command_dict);
         } else {
-          debug(1, "Connection %d: POST /command  -- cannot extract the plist",
-                conn->connection_number);
+          debug_conn(1, conn, "POST /command  -- cannot extract the plist");
         }
 #endif
       } else {
-        debug(1, "Connection %d: POST /command contains no plist", conn->connection_number);
+        debug_conn(1, conn, "POST /command contains no plist");
       }
     }
 #endif
@@ -2259,8 +2215,7 @@ void handle_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 
 void handle_audio_mode(rtsp_conn_info *conn, rtsp_message *req,
                        __attribute__((unused)) rtsp_message *resp) {
-  debug(2, "Connection %d: POST %s Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(2, conn, "POST %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(3, NULL, req);
 }
 
@@ -2322,15 +2277,13 @@ void handle_post(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   } else if (strcmp(req->path, "/audioMode") == 0) {
     handle_audio_mode(conn, req, resp);
   } else {
-    debug(1, "Connection %d: Unhandled POST %s Content-Length %d", conn->connection_number,
-          req->path, req->contentlength);
+    debug_conn(1, conn, "Unhandled POST %s Content-Length %d", req->path, req->contentlength);
     debug_log_rtsp_message(2, "POST request", req);
   }
 }
 
 void handle_setpeers(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(2, "Connection %d: SETPEERS %s Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(2, conn, "SETPEERS %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(3, "SETPEERS request", req);
   /*
     char timing_list_message[4096];
@@ -2367,8 +2320,7 @@ void handle_setpeers(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
   resp->respcode = 200;
 }
 void handle_setpeersx(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(2, "Connection %d: SETPEERSX %s Content-Length %d", conn->connection_number, req->path,
-        req->contentlength);
+  debug_conn(2, conn, "SETPEERSX %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message(2, "SETPEERS Xrequest", req);
   resp->respcode = 200;
 }
@@ -2377,7 +2329,7 @@ void handle_setpeersx(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *res
 void handle_options(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                     rtsp_message *resp) {
   debug_log_rtsp_message(2, "OPTIONS request", req);
-  debug(3, "Connection %d: OPTIONS", conn->connection_number);
+  debug_conn(3, conn, "OPTIONS");
   resp->respcode = 200;
   msg_add_header(resp, "Public",
                  "ANNOUNCE, SETUP, RECORD, "
@@ -2387,8 +2339,7 @@ void handle_options(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *
 
 void handle_teardown(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                      rtsp_message *resp) {
-  debug(4, "Connection %d: TEARDOWN (Classic) %s Content-Length %d", conn->connection_number,
-        req->path, req->contentlength);
+  debug_conn(4, conn, "TEARDOWN (Classic) %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (Classic)", req);
 
   // most of the cleanup here is done by the exiting player_thread, if any, and by the event
@@ -2409,7 +2360,7 @@ void handle_teardown(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message 
 void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                       rtsp_message *resp) {
   debug_log_rtsp_message_conn(conn, 3, "OPTIONS request", req);
-  debug(3, "Connection %d: OPTIONS", conn->connection_number);
+  debug_conn(3, conn, "OPTIONS");
   resp->respcode = 200;
   msg_add_header(resp, "Public",
                  "ANNOUNCE, SETUP, RECORD, "
@@ -2420,9 +2371,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
 void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                        rtsp_message *resp) {
 
-  debug(4, "Connection %d from \"%s\": TEARDOWN (AP2 %s) %s Content-Length %d",
-        conn->connection_number, conn->ap2_client_name,
-        get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+  debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
   // look for a configuration dictionary
 
@@ -2433,38 +2382,29 @@ void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_messag
       conn->connection_state = connection_setup_awaiting_stream_setup;
       // just drop the player, leave the connection open
       if (conn->player_thread) {
-        debug(4,
-              "Connection %d from \"%s\": TEARDOWN (AP2 %s) %s Content-Length %d is stopping a "
-              "player thread",
-              conn->connection_number, conn->ap2_client_name,
-              get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+        debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d is stopping a player thread",
+                   req->path, req->contentlength);
         player_stop(conn); // this nulls the player_thread and cancels the threads...
         activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
       }
     } else {
       if (plist_dict_get_size(messagePlist) != 0) {
-        debug(1,
-              "Connection %d from \"%s\": TEARDOWN (AP2 %s) %s Content-Length %d plist is "
-              "non-empty but contains no \"streams\" item.",
-              conn->connection_number, conn->ap2_client_name,
-              get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+        debug_conn(1, conn,
+                   "TEARDOWN (AP2) %s Content-Length %d plist is non-empty but contains no "
+                   "\"streams\" item.",
+                   req->path, req->contentlength);
         debug_log_rtsp_message_conn(conn, 4, "Contents follow:", req);
       }
       msg_add_header(resp, "Connection", "close");
-      debug(4,
-            "Connection %d from \"%s\": TEARDOWN (AP2 %s) %s Content-Length %d is asking to "
-            "terminate the connection.",
-            conn->connection_number, conn->ap2_client_name,
-            get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+      debug_conn(4, conn,
+                 "TEARDOWN (AP2) %s Content-Length %d is asking to terminate the connection.",
+                 req->path, req->contentlength);
       conn->stop = 1;
     }
     plist_free(messagePlist);
   } else {
-    debug(1,
-          "Connection %d from \"%s\": TEARDOWN (AP2 %s) %s Content-Length %d has no plist -- "
-          "nothing done.",
-          conn->connection_number, conn->ap2_client_name,
-          get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+    debug_conn(1, conn, "TEARDOWN (AP2) %s Content-Length %d has no plist -- nothing done.",
+               req->path, req->contentlength);
   }
   resp->respcode = 200;
 }
@@ -2472,7 +2412,7 @@ void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_messag
 
 void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   debug_log_rtsp_message(2, "FLUSH request", req);
-  debug(3, "Connection %d: FLUSH", conn->connection_number);
+  debug_conn(3, conn, "FLUSH");
   char *p = NULL;
   uint32_t rtptime = 0;
   char *hdr = msg_get_header(req, "RTP-Info");
@@ -2558,23 +2498,21 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
   pthread_rwlock_rdlock(&principal_conn_lock);
   pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
   if (principal_conn == NULL || principal_conn == conn) {
-    debug(2,
-          "Connection %d (\"%s\", %s): remote control connection. There is no source of audio at "
-          "the moment.",
-          conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
-          rc_ip);
+    debug_conn(2, conn,
+               "remote control connection from %s. There is no source of audio at the moment.",
+               rc_ip);
   } else {
     const char *src_ip = principal_conn->client_ip_string;
     if (strncmp(src_ip, "::ffff:", 7) == 0)
       src_ip += 7;
-    debug(2,
-          "Connection %d (\"%s\", %s): remote control connection %s the source of the audio, "
-          "which is Connection %d (\"%s\", %s).",
-          conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
-          rc_ip,
-          strcmp(rc_ip, src_ip) == 0 ? "from the same device as" : "from a different device to",
-          principal_conn->connection_number,
-          principal_conn->ap2_client_name != NULL ? principal_conn->ap2_client_name : "?", src_ip);
+    debug_conn(
+        2, conn,
+        "remote control connection from %s, %s the source of the audio, which is Connection %d "
+        "(\"%s\", %s).",
+        rc_ip,
+        strcmp(rc_ip, src_ip) == 0 ? "from the same device as" : "from a different device to",
+        principal_conn->connection_number,
+        principal_conn->ap2_client_name != NULL ? principal_conn->ap2_client_name : "?", src_ip);
   }
   pthread_cleanup_pop(1);
 }
@@ -2582,8 +2520,7 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
 void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   int err;
 
-  debug(4, "Connection %d from \"%s\": SETUP (AP2) %s Content-Length %d", conn->connection_number,
-        conn->ap2_client_name, req->path, req->contentlength);
+  debug_conn(4, conn, "SETUP (AP2) %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "SETUP (AP2)", req);
 
   plist_t messagePlist = plist_from_rtsp_content(req);
@@ -2608,10 +2545,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   if (streams == NULL) {
     // no "streams" plist, so it must (?) be an initial setup
     if (conn->connection_state == connection_setup_awaiting_initialisation) {
-      debug(3,
-            "Connection %d (\"%s\") SETUP: No \"streams\" array has been found -- create an event "
-            "thread and open a TCP port.",
-            conn->connection_number, conn->ap2_client_name != NULL ? conn->ap2_client_name : "?");
+      debug_conn(3, conn,
+                 "SETUP: No \"streams\" array has been found -- create an event thread and open a "
+                 "TCP port.");
       debug_log_rtsp_message_conn(conn, 3, "SETUP (AP2) no \"streams\" array.", req);
       conn->airplay_stream_category = unspecified_stream_category;
   
@@ -2622,57 +2558,52 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
         plist_get_string_val(timingProtocol, &timingProtocolString);
         if (timingProtocolString) {
           if (strcmp(timingProtocolString, "PTP") == 0) {
-            debug(2, "Connection %d: AP2 PTP connection from %s:%u (\"%s\") to self at %s:%u.",
-                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            debug_conn(2, conn, "AP2 PTP connection from %s:%u (\"%s\") to self at %s:%u.",
+                       conn->client_ip_string, conn->client_rtsp_port, conn->ap2_client_name,
+                       conn->self_ip_string, conn->self_rtsp_port);
             conn->airplay_stream_category = ptp_stream;
             conn->timing_type = ts_ptp;
   
             do_pthread_setname(&conn->thread, "ap2_ptp_%d", conn->connection_number);
             
           } else if (strcmp(timingProtocolString, "NTP") == 0) {
-            debug(1, "Connection %d: SETUP: NTP setup from %s:%u (\"%s\") to self at %s:%u.",
-                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            debug_conn(1, conn, "SETUP: NTP setup from %s:%u (\"%s\") to self at %s:%u.",
+                       conn->client_ip_string, conn->client_rtsp_port, conn->ap2_client_name,
+                       conn->self_ip_string, conn->self_rtsp_port);
             conn->airplay_stream_category = ntp_stream;
             conn->timing_type = ts_ntp;
             do_pthread_setname(&conn->thread, "ap2_ntp_%d", conn->connection_number);
           } else if (strcmp(timingProtocolString, "None") == 0) {
-            debug(3,
-                  "Connection %d: SETUP: a \"None\" setup detected from %s:%u (\"%s\") to self at "
-                  "%s:%u.",
-                  conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                  conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+            debug_conn(3, conn,
+                       "SETUP: a \"None\" setup detected from %s:%u (\"%s\") to self at %s:%u.",
+                       conn->client_ip_string, conn->client_rtsp_port, conn->ap2_client_name,
+                       conn->self_ip_string, conn->self_rtsp_port);
             // now check to see if it's got the "isRemoteControlOnly" item and check it's true
             plist_t isRemoteControlOnly = plist_dict_get_item(messagePlist, "isRemoteControlOnly");
             if (isRemoteControlOnly != NULL) {
               uint8_t isRemoteControlOnlyBoolean = 0;
               plist_get_bool_val(isRemoteControlOnly, &isRemoteControlOnlyBoolean);
               if (isRemoteControlOnlyBoolean != 0) {
-                debug(3,
-                      "Connection %d: SETUP: Remote Control Only connection from %s:%u (\"%s\") to "
-                      "self at %s:%u.",
-                      conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                      conn->ap2_client_name, conn->self_ip_string, conn->self_rtsp_port);
+                debug_conn(
+                    3, conn,
+                    "SETUP: Remote Control Only connection from %s:%u (\"%s\") to self at %s:%u.",
+                    conn->client_ip_string, conn->client_rtsp_port, conn->ap2_client_name,
+                    conn->self_ip_string, conn->self_rtsp_port);
                 conn->airplay_stream_category = remote_control_stream;
                 do_pthread_setname(&conn->thread, "ap2_rc_%d", conn->connection_number);
               } else {
-                debug(1,
-                      "Connection %d: SETUP: a \"None\" setup detected, with "
-                      "\"isRemoteControlOnly\" item set to \"false\".",
-                      conn->connection_number);
+                debug_conn(1, conn,
+                           "SETUP: a \"None\" setup detected, with \"isRemoteControlOnly\" item "
+                           "set to \"false\".");
               }
             } else {
-              debug(1,
-                    "Connection %d: SETUP: a \"None\" setup detected, but no "
-                    "\"isRemoteControlOnly\" item detected.",
-                    conn->connection_number);
+              debug_conn(1, conn,
+                         "SETUP: a \"None\" setup detected, but no \"isRemoteControlOnly\" item "
+                         "detected.");
             }
           }
-  
-          debug(3, "Connection %d from \"%s\": %s SETUP %s Content-Length %d",
-                conn->connection_number, conn->ap2_client_name,
-                get_category_string(conn->airplay_stream_category), req->path, req->contentlength);
+
+          debug_conn(3, conn, "SETUP %s Content-Length %d", req->path, req->contentlength);
           debug_log_rtsp_message_conn(
               conn, 3, "Initial (i.e. no streams array) SETUP (AirPlay 2) incoming message", req);
   
@@ -2735,12 +2666,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               conn->sender_supports_relay = (value != 0);
             }
             if (conn->sender_supports_relay == 0)
-              debug(1,
-                    "Connection %d (\"%s\"): SETUP: senderSupportsRelay is %s -- the Relay flag will "
-                    "not be set.",
-                    conn->connection_number,
-                    conn->ap2_client_name != NULL ? conn->ap2_client_name : "?",
-                    senderSupportsRelay == NULL ? "missing" : "false");
+              debug_conn(1, conn,
+                         "SETUP: senderSupportsRelay is %s -- the Relay flag will not be set.",
+                         senderSupportsRelay == NULL ? "missing" : "false");
   #endif
   
             // This connection has decided to play to us, so get the play lock now,
@@ -2748,12 +2676,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             // AirPlay 2 always allows interruption, so this should never fail.
             if (get_play_lock(conn, 1) == play_lock_aquisition_failed) {
               // this should never happen!
-              debug(1, "SETUP on Connection %d: could not become principal conn.",
-                    conn->connection_number);
+              debug_conn(1, conn, "SETUP: could not become principal conn.");
               resp->respcode = 453;
             } else {
-              debug(2, "Connection %d: %s AP2 setup -- play lock acquired.", conn->connection_number,
-                    get_category_string(conn->airplay_stream_category));
+              debug_conn(2, conn, "AP2 setup -- play lock acquired.");
   #ifdef CONFIG_METADATA
               send_ssnc_metadata('conn', conn->client_ip_string, strlen(conn->client_ip_string), 1);
               send_ssnc_metadata('clip', conn->client_ip_string, strlen(conn->client_ip_string), 1);
@@ -2774,10 +2700,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               }
   
               listen(conn->event_socket, 128); // ensure socket is open before telling client!
-  
-              debug(2, "Connection %d: TCP PTP event port opened: %u.", conn->connection_number,
-                    conn->local_event_port);
-  
+
+              debug_conn(2, conn, "TCP PTP event port opened: %u.", conn->local_event_port);
+
               // Create an event handler thread...
               if (conn->rtp_event_thread != NULL)
                 debug(1, "previous rtp_event_thread allocation not freed, it seems.");
@@ -2831,14 +2756,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                                     plist_new_string(conn->self_ip_string));
                 plist_dict_set_item(setupResponsePlist, "timingPeerInfo", timingPeerInfoPlist);
               } else {
-                debug(1, "SETUP on Connection %d: PTP setup -- no timingPeerInfo plist.",
-                      conn->connection_number);
+                debug_conn(1, conn, "SETUP: PTP setup -- no timingPeerInfo plist.");
               }
               resp->respcode = 200;
             }
           } else if (conn->airplay_stream_category == ntp_stream) {
-            debug(1, "SETUP on Connection %d: ntp stream handling is not implemented!",
-                  conn->connection_number);
+            debug_conn(1, conn, "SETUP: ntp stream handling is not implemented!");
             warn("Shairport Sync can not handle NTP streams.");
           } else if (conn->airplay_stream_category == remote_control_stream) {
   
@@ -2857,14 +2780,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             }
   
             listen(conn->event_socket, 128); // ensure socket is open before telling client
-  
-            debug(2, "Connection %d SETUP (RC): TCP Remote Control event port opened: %u.",
-                  conn->connection_number, conn->local_event_port);
+
+            debug_conn(2, conn, "SETUP (RC): TCP Remote Control event port opened: %u.",
+                       conn->local_event_port);
             if (conn->rtp_event_thread != NULL)
-              debug(1,
-                    "Connection %d SETUP (RC): previous rtp_event_thread allocation not freed, it "
-                    "seems.",
-                    conn->connection_number);
+              debug_conn(1, conn,
+                         "SETUP (RC): previous rtp_event_thread allocation not freed, it seems.");
             conn->ap2_event_receiver_exited = 0;
             conn->rtp_event_thread = malloc(sizeof(pthread_t));
             if (conn->rtp_event_thread == NULL)
@@ -2873,8 +2794,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                                  "ap2_rc_evt_%d", conn->connection_number);
             plist_dict_set_item(setupResponsePlist, "eventPort",
                                 plist_new_uint(conn->local_event_port));
-            debug(2, "SETUP on Connection %d: RemoteControl Only eventPort %u.",
-                  conn->connection_number, conn->local_event_port);
+            debug_conn(2, conn, "SETUP: RemoteControl Only eventPort %u.", conn->local_event_port);
             log_remote_control_origin(conn);
             // plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0));
             //  cancel_all_RTSP_threads(
@@ -2883,31 +2803,30 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   
             resp->respcode = 200;
           } else {
-            debug(1, "SETUP on Connection %d: an unrecognised \"%s\" setup detected.",
-                  conn->connection_number, timingProtocolString);
+            debug_conn(1, conn, "SETUP: an unrecognised \"%s\" setup detected.",
+                       timingProtocolString);
             warn("Shairport Sync can not handle streams of this type: \"%s\".", timingProtocolString);
           }
           free(timingProtocolString);
         } else {
-          debug(1, "SETUP on Connection %d: Can't retrieve timingProtocol string in initial SETUP.",
-                conn->connection_number);
+          debug_conn(1, conn, "SETUP: Can't retrieve timingProtocol string in initial SETUP.");
         }
       } else {
-        debug(1,
-              "SETUP on Connection %d: Unrecognised SETUP incoming message from \"%s\": no "
-              "timingProtocol or streams plist found.",
-              conn->connection_number, (const char *)conn->client_ip_string);
+        debug_conn(1, conn,
+                   "SETUP: Unrecognised SETUP incoming message from \"%s\": no timingProtocol or "
+                   "streams plist found.",
+                   (const char *)conn->client_ip_string);
         debug_log_rtsp_message(1, "Unrecognised SETUP incoming message.", req);
         warn("Unrecognised SETUP incoming message -- ignored.");
       }
     } else {
       // already set up phase 1
-      debug(1, "Connection %d: SETUP initial setup already received. The connection will be closed.", conn->connection_number);
+      debug_conn(1, conn, "SETUP initial setup already received. The connection will be closed.");
     }
     if (resp->respcode == 200) {
       conn->connection_state = connection_setup_awaiting_stream_setup;
     } else {
-      debug(1, "SETUP on Connection %d: initial setup failed. The connection will be closed.",conn->connection_number);
+      debug_conn(1, conn, "SETUP: initial setup failed. The connection will be closed.");
     }
   } else {
     debug_log_rtsp_message_conn(conn, 3, "SETUP (AP2) with \"streams\" array.", req);
@@ -3001,9 +2920,8 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           if (err) {
             die("Error %d: could not find a UDP port to use as an ap2_control port", err);
           }
-          debug(2, "Connection %d: UDP control port opened: %u.", conn->connection_number,
-                conn->local_ap2_control_port);
-    
+          debug_conn(2, conn, "UDP control port opened: %u.", conn->local_ap2_control_port);
+
           named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
                                (void *)conn, "ap2_cn_%d", conn->connection_number);
           conn->rtp_ap2_control_thread_started = 1;
@@ -3012,8 +2930,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     
           char *ar = msg_get_header(req, "Active-Remote");
           if (ar) {
-            debug(3, "Connection %d: SETUP AP2 -- Active-Remote string seen: \"%s\".",
-                  conn->connection_number, ar);
+            debug_conn(3, conn, "SETUP AP2 -- Active-Remote string seen: \"%s\".", ar);
             // get the active remote
             if (conn->dacp_active_remote) // this is in case SETUP was previously called
               free(conn->dacp_active_remote);
@@ -3022,8 +2939,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             send_metadata('ssnc', 'acre', ar, strlen(ar), req, 1);
     #endif
           } else {
-            debug(2, "Connection %d: SETUP AP2 no Active-Remote information in the the SETUP Record.",
-                  conn->connection_number);
+            debug_conn(2, conn, "SETUP AP2 no Active-Remote information in the the SETUP Record.");
             if (conn->dacp_active_remote) { // this is in case SETUP was previously called
               free(conn->dacp_active_remote);
               conn->dacp_active_remote = NULL;
@@ -3032,8 +2948,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     
           ar = msg_get_header(req, "DACP-ID");
           if (ar) {
-            debug(3, "Connection %d: SETUP AP2 -- DACP-ID string seen: \"%s\".",
-                  conn->connection_number, ar);
+            debug_conn(3, conn, "SETUP AP2 -- DACP-ID string seen: \"%s\".", ar);
             if (conn->dacp_id) // this is in case SETUP was previously called
               free(conn->dacp_id);
             conn->dacp_id = strdup(ar);
@@ -3041,8 +2956,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             send_metadata('ssnc', 'daid', ar, strlen(ar), req, 1);
     #endif
           } else {
-            debug(2, "Connection %d: SETUP AP2 doesn't include DACP-ID string information.",
-                  conn->connection_number);
+            debug_conn(2, conn, "SETUP AP2 doesn't include DACP-ID string information.");
             if (conn->dacp_id) { // this is in case SETUP was previously called
               free(conn->dacp_id);
               conn->dacp_id = NULL;
@@ -3056,7 +2970,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           conn->type = item_value;
           switch (item_value) {
           case 96: {
-            debug(4, "Connection %d. AP2 Realtime Audio Stream SETUP.", conn->connection_number);
+            debug_conn(4, conn, "AP2 Realtime Audio Stream SETUP.");
             debug_log_rtsp_message(4, "AP2 Realtime Audio Stream SETUP incoming message:", req);
     
             conn->stream.type = ast_apple_lossless;
@@ -3069,8 +2983,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               conn->input_rate = item_value;
               debug(4, "Set conn->input_rate: %u.", conn->input_rate);
             } else {
-              debug(1, "Connection %d. No sample rate (sr) property found in setup.",
-                    conn->connection_number);
+              debug_conn(1, conn, "No sample rate (sr) property found in setup.");
             }
     
             item = plist_dict_get_item(stream0, "spf"); // samples per frame
@@ -3079,8 +2992,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               conn->frames_per_packet = item_value;
               debug(4, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
             } else {
-              debug(1, "Connection %d. No samples per frame (spf) property found in setup.",
-                    conn->connection_number);
+              debug_conn(1, conn, "No samples per frame (spf) property found in setup.");
             }
     
             // bind a new UDP port and get a socket
@@ -3091,9 +3003,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             if (err) {
               die("Error %d: could not find a UDP port to use as a realtime_audio port", err);
             }
-            debug(2, "Connection %d: UDP realtime audio port opened: %u.", conn->connection_number,
-                  conn->local_realtime_audio_port);
-    
+            debug_conn(2, conn, "UDP realtime audio port opened: %u.",
+                       conn->local_realtime_audio_port);
+
             named_pthread_create(&conn->rtp_realtime_audio_thread, NULL, &rtp_realtime_audio_receiver,
                                  (void *)conn, "ap2_ra_%d", conn->connection_number);
             plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
@@ -3132,10 +3044,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             }
     
             listen(conn->buffered_audio_socket, 128); // ensure it's open before telling the client
-    
-            debug(2, "Connection %d: TCP Buffered Audio port opened: %u.", conn->connection_number,
-                  conn->local_buffered_audio_port);
-    
+
+            debug_conn(2, conn, "TCP Buffered Audio port opened: %u.",
+                       conn->local_buffered_audio_port);
+
             activity_monitor_signify_activity(1);
     
             // debug(1, "Connection %d: create rtp_buffered_audio_thread", conn->connection_number);
@@ -3161,8 +3073,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             debug_log_rtsp_message(2, "Incoming message", req);
           } break;
           default:
-            debug(1, "SETUP on Connection %d: Unhandled stream type %" PRIu64 ".",
-                  conn->connection_number, item_value);
+            debug_conn(1, conn, "SETUP: Unhandled stream type %" PRIu64 ".", item_value);
             debug_log_rtsp_message(1, "Unhandled stream type incoming message", req);
           }
     
@@ -3172,8 +3083,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           plist_dict_set_item(setupResponsePlist, "streams", streams_array);
     
           // since the GID from the client has been acquired, update the airplay service records.
-          debug(2, "Connection %d: SETUP mdns_update_service_records on %s.", conn->connection_number,
-                get_category_string(conn->airplay_stream_category));
+          debug_conn(2, conn, "SETUP mdns_update_service_records.");
           mdns_update_service_records(conn);
           
   #ifdef CONFIG_METADATA
@@ -3182,14 +3092,14 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           conn->connection_state = connection_setup_awaiting_stream_teardown;
           resp->respcode = 200;
         } else {
-          debug(1, "SETUP on Connection %d: streams SETUP received, but this connection does not have "
-                   "the play lock.",
-                conn->connection_number);
+          debug_conn(
+              1, conn,
+              "SETUP: streams SETUP received, but this connection does not have the play lock.");
           resp->respcode = 453;
         }
       } else if (conn->airplay_stream_category == remote_control_stream) {
-        debug(3, "Connection %d (RC): SETUP: Remote Control Only with stream received from %s.",
-              conn->connection_number, conn->client_ip_string);
+        debug_conn(3, conn, "SETUP: Remote Control Only with stream received from %s.",
+                   conn->client_ip_string);
         debug_log_rtsp_message(3, "Remote Control Stream SETUP incoming message", req);
   
         plist_t seed_item = NULL;
@@ -3227,23 +3137,20 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                 }
                 listen(conn->data_socket,
                        128); // open port for listening before telling the client about it!
-  
-                debug(2, "Connection %d SETUP (RC): TCP Remote Control data port opened: %u.",
-                      conn->connection_number, conn->local_data_port);
+
+                debug_conn(2, conn, "SETUP (RC): TCP Remote Control data port opened: %u.",
+                           conn->local_data_port);
               } else {
-                debug(1, "Connection %d: SETUP: Error setting up rtsp data channel ciphering.",
-                      conn->connection_number);
+                debug_conn(1, conn, "SETUP: Error setting up rtsp data channel ciphering.");
               }
             } else {
-              debug(3, "Connection %d: SETUP: No data channel encryption salt seed found.",
-                    conn->connection_number);
+              debug_conn(3, conn, "SETUP: No data channel encryption salt seed found.");
             }
           } else {
-            debug(1, "Connection %d: SETUP: Could not find the streams array",
-                  conn->connection_number);
+            debug_conn(1, conn, "SETUP: Could not find the streams array");
           }
         } else {
-          debug(1, "Connection %d SETUP (RC): data port already allocated.", conn->connection_number);
+          debug_conn(1, conn, "SETUP (RC): data port already allocated.");
         }
         plist_t coreResponseDict = plist_new_dict();
   #ifdef CONFIG_MRP_RELAY
@@ -3264,14 +3171,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
   
         resp->respcode = 200;
       } else {
-        debug(1, "Connection %d: SETUP: Stream received but no airplay category set. Nothing done.",
-              conn->connection_number);
+        debug_conn(1, conn, "SETUP: Stream received but no airplay category set. Nothing done.");
       }
       if (resp->respcode != 200) {
-        debug(1, "SETUP on Connection %d: second phase failed. The connection will be closed.",conn->connection_number);      
+        debug_conn(1, conn, "SETUP: second phase failed. The connection will be closed.");
       }
     } else {
-      debug(1, "SETUP on Connection %d: unexpected second phase. The connection will be closed.",conn->connection_number);
+      debug_conn(1, conn, "SETUP: unexpected second phase. The connection will be closed.");
     } 
   }
 
@@ -3285,8 +3191,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 #endif
 
 void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d: SETUP (Classic) %s Content-Length %d", conn->connection_number,
-        req->path, req->contentlength);
+  debug_conn(4, conn, "SETUP (Classic) %s Content-Length %d", req->path, req->contentlength);
   debug_log_rtsp_message_conn(conn, 4, "SETUP (Classic)", req);
 
   resp->respcode = 451; // invalid arguments -- expect them
@@ -3295,8 +3200,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
     uint16_t cport, tport;
     char *ar = msg_get_header(req, "Active-Remote");
     if (ar) {
-      debug(2, "Connection %d: SETUP: Active-Remote string seen: \"%s\".", conn->connection_number,
-            ar);
+      debug_conn(2, conn, "SETUP: Active-Remote string seen: \"%s\".", ar);
       // get the active remote
       if (conn->dacp_active_remote) // this is in case SETUP was previously called
         free(conn->dacp_active_remote);
@@ -3305,8 +3209,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
       send_metadata('ssnc', 'acre', ar, strlen(ar), req, 1);
 #endif
     } else {
-      debug(2, "Connection %d: SETUP: Note: no Active-Remote information seen.",
-            conn->connection_number);
+      debug_conn(2, conn, "SETUP: Note: no Active-Remote information seen.");
       if (conn->dacp_active_remote) { // this is in case SETUP was previously called
         free(conn->dacp_active_remote);
         conn->dacp_active_remote = NULL;
@@ -3315,7 +3218,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
 
     ar = msg_get_header(req, "DACP-ID");
     if (ar) {
-      debug(2, "Connection %d: SETUP: DACP-ID string seen: \"%s\".", conn->connection_number, ar);
+      debug_conn(2, conn, "SETUP: DACP-ID string seen: \"%s\".", ar);
       if (conn->dacp_id) // this is in case SETUP was previously called
         free(conn->dacp_id);
       conn->dacp_id = strdup(ar);
@@ -3323,8 +3226,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
       send_metadata('ssnc', 'daid', ar, strlen(ar), req, 1);
 #endif
     } else {
-      debug(2, "Connection %d: SETUP doesn't include DACP-ID string information.",
-            conn->connection_number);
+      debug_conn(2, conn, "SETUP doesn't include DACP-ID string information.");
       if (conn->dacp_id) { // this is in case SETUP was previously called
         free(conn->dacp_id);
         conn->dacp_id = NULL;
@@ -3377,25 +3279,24 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
             msg_add_header(resp, "Session", "1");
 
             resp->respcode = 200; // it all worked out okay
-            debug(2,
-                  "Connection %d: SETUP DACP-ID \"%s\" from %s to %s with UDP ports Control: "
-                  "%d, Timing: %d and Audio: %d.",
-                  conn->connection_number, conn->dacp_id, (char *)&conn->client_ip_string,
-                  (char *)&conn->self_ip_string, conn->local_control_port, conn->local_timing_port,
-                  conn->local_audio_port);
+            debug_conn(2, conn,
+                       "SETUP DACP-ID \"%s\" from %s to %s with UDP ports Control: %d, Timing: %d "
+                       "and Audio: %d.",
+                       conn->dacp_id, (char *)&conn->client_ip_string,
+                       (char *)&conn->self_ip_string, conn->local_control_port,
+                       conn->local_timing_port, conn->local_audio_port);
 
           } else {
-            debug(1, "Connection %d: SETUP seems to specify a null audio port.",
-                  conn->connection_number);
+            debug_conn(1, conn, "SETUP seems to specify a null audio port.");
           }
         } else {
-          debug(1, "Connection %d: SETUP doesn't specify a timing_port.", conn->connection_number);
+          debug_conn(1, conn, "SETUP doesn't specify a timing_port.");
         }
       } else {
-        debug(1, "Connection %d: SETUP doesn't specify a control_port.", conn->connection_number);
+        debug_conn(1, conn, "SETUP doesn't specify a control_port.");
       }
     } else {
-      debug(1, "Connection %d: SETUP doesn't contain a Transport header.", conn->connection_number);
+      debug_conn(1, conn, "SETUP doesn't contain a Transport header.");
     }
   } else {
     warn("Connection %d SETUP received without having the player (no ANNOUNCE?)",
@@ -3408,7 +3309,7 @@ void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
     send_ssnc_metadata('svip', conn->self_ip_string, strlen(conn->self_ip_string), 1);
 #endif
   } else {
-    debug(1, "Connection %d: SETUP error -- releasing the player lock.", conn->connection_number);
+    debug_conn(1, conn, "SETUP error -- releasing the player lock.");
     release_play_lock(conn);
   }
 }
@@ -3448,8 +3349,7 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
 
     if (!strncmp(cp, "volume: ", strlen("volume: "))) {
       float volume = atof(cp + strlen("volume: "));
-      debug(3, "Connection %d: request to set AirPlay Volume to: %f.", conn->connection_number,
-            volume);
+      debug_conn(3, conn, "request to set AirPlay Volume to: %f.", volume);
       // if we are playing, go ahead and change the volume
       // #ifdef CONFIG_DBUS_INTERFACE
       //       if (dbus_service_is_running()) {
@@ -3459,17 +3359,15 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
       pthread_rwlock_rdlock(&principal_conn_lock); // don't let the principal_conn be changed
       pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
       if (principal_conn == conn) {
-        debug(3, "Connection %d: set player volume to %.3f.", conn->connection_number, volume);
+        debug_conn(3, conn, "set player volume to %.3f.", volume);
         player_volume(volume, conn);
-        debug(3, "Connection %d: set player volume to %.3f success.", conn->connection_number,
-              volume);
+        debug_conn(3, conn, "set player volume to %.3f success.", volume);
       } else {
         if (principal_conn != NULL)
-          debug(2, "Connection %d: fail to set player volume to %.3f. Principal conn is %d.",
-                conn->connection_number, volume, principal_conn->connection_number);
+          debug_conn(2, conn, "fail to set player volume to %.3f. Principal conn is %d.", volume,
+                     principal_conn->connection_number);
         else
-          debug(2, "Connection %d: fail to set player volume to %.3f. Principal conn is NULL.",
-                conn->connection_number, volume);
+          debug_conn(2, conn, "fail to set player volume to %.3f. Principal conn is NULL.", volume);
       }
       if (conn != NULL) {
         conn->own_airplay_volume = volume;
@@ -3490,7 +3388,7 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
 #endif
 
     } else {
-      debug(1, "Connection %d, unrecognised parameter: \"%s\"\n", conn->connection_number, cp);
+      debug_conn(1, conn, "unrecognised parameter: \"%s\"\n", cp);
     }
     cp = next;
   }
@@ -3542,8 +3440,7 @@ static void handle_get_parameter(__attribute__((unused)) rtsp_conn_info *conn, r
 
   if ((req->content) && (req->contentlength == strlen("volume\r\n")) &&
       strstr(req->content, "volume") == req->content) {
-    debug(2, "Connection %d: current volume (%.6f) requested", conn->connection_number,
-          suggested_volume(conn));
+    debug_conn(2, conn, "current volume (%.6f) requested", suggested_volume(conn));
 
     char *p = malloc(128); // will be automatically deallocated with the response is deleted
     if (p) {
@@ -3557,7 +3454,7 @@ static void handle_get_parameter(__attribute__((unused)) rtsp_conn_info *conn, r
 }
 
 static void handle_set_parameter(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug(4, "Connection %d: SET_PARAMETER", conn->connection_number);
+  debug_conn(4, conn, "SET_PARAMETER");
   // if (!req->contentlength)
   //    debug(1, "received empty SET_PARAMETER request.");
 
@@ -3638,13 +3535,11 @@ static void handle_set_parameter(rtsp_conn_info *conn, rtsp_message *req, rtsp_m
       debug(3, "received parameters in SET_PARAMETER request.");
       handle_set_parameter_parameter(conn, req, resp); // this could be volume or progress
     } else {
-      debug(1, "Connection %d: received unknown Content-Type \"%s\" in SET_PARAMETER request.",
-            conn->connection_number, ct);
+      debug_conn(1, conn, "received unknown Content-Type \"%s\" in SET_PARAMETER request.", ct);
       debug_print_msg_headers(1, req);
     }
   } else {
-    debug(1, "Connection %d: missing Content-Type header in SET_PARAMETER request.",
-          conn->connection_number);
+    debug_conn(1, conn, "missing Content-Type header in SET_PARAMETER request.");
   }
   resp->respcode = 200;
 }
@@ -3689,12 +3584,11 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
   
   #ifdef CONFIG_AIRPLAY_2
       // In AirPlay 2, an ANNOUNCE signifies the start of an AirPlay 1 session.
-      debug(4, "Connection %d: %s connection from %s:%u to self at %s:%u.", conn->connection_number,
-            get_category_string(conn->airplay_stream_category), conn->client_ip_string,
-            conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
-      conn->airplay_type = ap_1;
-      conn->timing_type = ts_ntp;
-      conn->type = 96; // this is the AirPlay 2 code for Realtime Audio -- not sure it's right
+    debug_conn(4, conn, "connection from %s:%u to self at %s:%u.", conn->client_ip_string,
+               conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
+    conn->airplay_type = ap_1;
+    conn->timing_type = ts_ntp;
+    conn->type = 96; // this is the AirPlay 2 code for Realtime Audio -- not sure it's right
   #endif
   
   #ifdef CONFIG_METADATA
@@ -3804,24 +3698,32 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
         // goto out;
       }
       if (conn->stream.encrypted) {
-        int len, keylen;
+        int len = 0, keylen = 0;
         uint8_t *aesiv = base64_dec(paesiv, &len);
         if (len == 16) {
           memcpy(conn->stream.aesiv, aesiv, 16);
         } else {
           resp->respcode = 456; // 456 - Header Field Not Valid for Resource
-          warn("client announced aeskey of %d bytes, wanted 16", len);
+          warn("client announced an aesiv of %d bytes, wanted 16.", len);
         }
         free(aesiv);
   
         uint8_t *rsaaeskey = base64_dec(prsaaeskey, &len);
-        uint8_t *aeskey = rsa_apply(rsaaeskey, len, &keylen, RSA_MODE_KEY);
+        uint8_t *aeskey = NULL;
+        if ((rsaaeskey != NULL) && (len > 0)) // don't try to decrypt nothing
+          aeskey = rsa_apply(rsaaeskey, len, &keylen, RSA_MODE_KEY);
+        int rsaaeskey_len = len;
         free(rsaaeskey);
-        if (keylen == 16) {
+        if ((aeskey != NULL) && (keylen == 16)) {
           memcpy(conn->stream.aeskey, aeskey, 16);
         } else {
           resp->respcode = 456; // 456 - Header Field Not Valid for Resource
-          warn("client announced rsaaeskey of %d bytes, wanted 16", keylen);
+          if ((aeskey == NULL) || (keylen <= 0))
+            warn("client announced an rsaaeskey of %d bytes that could not be decrypted.",
+                 rsaaeskey_len);
+          else
+            warn("client announced an rsaaeskey that decrypts to an AES key of %d bytes, wanted 16.",
+                 keylen);
         }
         free(aeskey);
       }
@@ -3869,8 +3771,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
       if ((resp->respcode == 200) && (conn->stream.type != ast_unknown)) {
         char *hdr = msg_get_header(req, "X-Apple-Client-Name");
         if (hdr) {
-          debug(1, "Play connection from device named \"%s\" on RTSP conversation thread %d.", hdr,
-                conn->connection_number);
+          debug_conn(1, conn, "play connection from device named \"%s\".", hdr);
   #ifdef CONFIG_METADATA
           send_metadata('ssnc', 'snam', hdr, strlen(hdr), req, 1);
   #endif
@@ -3878,8 +3779,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
         hdr = msg_get_header(req, "User-Agent");
         if (hdr) {
           conn->UserAgent = strdup(hdr);
-          debug(2, "Play connection from user agent \"%s\" on RTSP conversation thread %d.", hdr,
-                conn->connection_number);
+          debug_conn(2, conn, "play connection from user agent \"%s\".", hdr);
           // if the user agent is AirPlay and has a version number of 353 or less (from iOS 11.1,2)
           // use the older way of calculating the latency
   
@@ -3910,14 +3810,15 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
           lcp_left -= strlen(lcp) + 1;
         }
       }
-      debug(2, "Connection %d: ANNOUNCE has completed.", conn->connection_number);
+      debug_conn(2, conn, "ANNOUNCE has completed.");
     } else {
       // can't get the principal_conn
       resp->respcode = 453;
     }
   } else {
     // already set up
-    debug(1, "Connection %d: ANNOUNCE -- a second announce has been received. The connection will be closed.", conn->connection_number);
+    debug_conn(1, conn,
+               "ANNOUNCE -- a second announce has been received. The connection will be closed.");
     resp->respcode = 453;
   }
 }
@@ -3969,19 +3870,18 @@ static void apple_challenge(int lfd, rtsp_message *req, rtsp_message *resp) {
   socklen_t sa_len = sizeof(fdsa);
   getsockname(lfd, (struct sockaddr *)&fdsa, &sa_len);
 
-  int chall_len;
+  int chall_len = 0;
   uint8_t *chall = base64_dec(hdr, &chall_len);
-  if (chall == NULL)
-    die("null chall in apple_challenge");
+  // the challenge comes from the client, so it may be missing, empty, not valid base64 or too big
+  if ((chall == NULL) || (chall_len <= 0) || (chall_len > 16)) {
+    warn("invalid Apple-Challenge (decoded length %d) -- ignored.", chall_len);
+    free(chall);
+    return;
+  }
   uint8_t buf[48], *bp = buf;
   int i;
   memset(buf, 0, sizeof(buf));
 
-  if (chall_len > 16) {
-    warn("oversized Apple-Challenge!");
-    free(chall);
-    return;
-  }
   memcpy(bp, chall, chall_len);
   free(chall);
   bp += chall_len;
@@ -4008,6 +3908,11 @@ static void apple_challenge(int lfd, rtsp_message *req, rtsp_message *resp) {
     buflen = 0x20;
 
   uint8_t *challresp = rsa_apply(buf, buflen, &resplen, RSA_MODE_AUTH);
+  if ((challresp == NULL) || (resplen <= 0)) {
+    warn("could not sign the Apple-Challenge -- no Apple-Response sent.");
+    free(challresp);
+    return;
+  }
   char *encoded = base64_enc(challresp, resplen);
   if (encoded == NULL)
     die("could not allocate memory for \"encoded\"");
@@ -4262,8 +4167,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
   if (conn != NULL) {
     int oldState;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
-    debug(3, "Connection %d: %s rtsp_conversation_thread_func_cleanup_function called.",
-          conn->connection_number, get_category_string(conn->airplay_stream_category));
+    debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
 
     if (conn->player_thread) {
       debug(4, "player stop in rtsp_conversation_thread_cleanup_function");
@@ -4272,12 +4176,10 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     }
 
     if (conn->fd > 0) {
-      debug(
-          2,
-          "Connection %d: terminating -- closing RTSP connection socket %d: from %s:%u to self at "
-          "%s:%u.",
-          conn->connection_number, conn->fd, conn->client_ip_string, conn->client_rtsp_port,
-          conn->self_ip_string, conn->self_rtsp_port);
+      debug_conn(2, conn,
+                 "terminating -- closing RTSP connection socket %d: from %s:%u to self at %s:%u.",
+                 conn->fd, conn->client_ip_string, conn->client_rtsp_port, conn->self_ip_string,
+                 conn->self_rtsp_port);
       safe_socket_close(&conn->fd);
     }
 
@@ -4301,25 +4203,20 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
       conn->rtp_event_thread = NULL;
     }
     conn->ap2_event_receiver_exited = 0;
-    debug(3, "Connection %d: %s event thread deleted.", conn->connection_number,
-          get_category_string(conn->airplay_stream_category));
+    debug_conn(3, conn, "event thread deleted.");
 #endif
 
-    debug(3, "Connection %d: terminating  -- closing timing, control and audio sockets...",
-          conn->connection_number);
+    debug_conn(3, conn, "terminating  -- closing timing, control and audio sockets...");
     if (conn->control_socket) {
-      debug(3, "Connection %d: terminating  -- closing control_socket %d.", conn->connection_number,
-            conn->control_socket);
+      debug_conn(3, conn, "terminating  -- closing control_socket %d.", conn->control_socket);
       safe_socket_close(&conn->control_socket);
     }
     if (conn->timing_socket) {
-      debug(3, "Connection %d: terminating  -- closing timing_socket %d.", conn->connection_number,
-            conn->timing_socket);
+      debug_conn(3, conn, "terminating  -- closing timing_socket %d.", conn->timing_socket);
       safe_socket_close(&conn->timing_socket);
     }
     if (conn->audio_socket) {
-      debug(3, "Connection %d: terminating -- closing audio_socket %d.", conn->connection_number,
-            conn->audio_socket);
+      debug_conn(3, conn, "terminating -- closing audio_socket %d.", conn->audio_socket);
       safe_socket_close(&conn->audio_socket);
     }
     if (conn->auth_nonce) {
@@ -4386,28 +4283,25 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     // remove flow control and mutexes
     int rc = pthread_mutex_destroy(&conn->volume_control_mutex);
     if (rc)
-      debug(1, "Connection %d: error %d destroying volume_control_mutex.", conn->connection_number,
-            rc);
+      debug_conn(1, conn, "error %d destroying volume_control_mutex.", rc);
     rc = pthread_cond_destroy(&conn->flowcontrol);
     if (rc)
-      debug(1, "Connection %d: error %d destroying flow control condition variable.",
-            conn->connection_number, rc);
+      debug_conn(1, conn, "error %d destroying flow control condition variable.", rc);
     rc = pthread_mutex_destroy(&conn->ab_mutex);
     if (rc)
-      debug(1, "Connection %d: error %d destroying ab_mutex.", conn->connection_number, rc);
+      debug_conn(1, conn, "error %d destroying ab_mutex.", rc);
     rc = pthread_mutex_destroy(&conn->flush_mutex);
     if (rc)
-      debug(1, "Connection %d: error %d destroying flush_mutex.", conn->connection_number, rc);
+      debug_conn(1, conn, "error %d destroying flush_mutex.", rc);
 #ifdef CONFIG_AIRPLAY_2
 #ifdef CONFIG_MRP_RELAY
     mrp_relay_cleanup(conn);
 #endif
     rc = pthread_mutex_destroy(&conn->event_sender_mutex);
     if (rc)
-      debug(1, "Connection %d: error %d destroying event_sender_mutex.", conn->connection_number,
-            rc);
+      debug_conn(1, conn, "error %d destroying event_sender_mutex.", rc);
 #endif
-    debug(3, "Connection %d: Closed.", conn->connection_number);
+    debug_conn(3, conn, "Closed.");
     conn->running = 0; // for the garbage collector
     pthread_setcancelstate(oldState, NULL);
   }
@@ -4485,9 +4379,7 @@ static void *rtsp_conversation_thread_func(void *pconn) {
       resp->respcode = 501; // Not Implemented
       int dl = debug_level;
       if ((strcmp(req->method, "OPTIONS") != 0) && (strcmp(req->method, "POST") != 0)) {
-        debug(dl,
-              "Connection %d: (%s) received an RTSP Packet of type \"%s\":", conn->connection_number,
-              get_category_string(conn->airplay_stream_category), req->method);
+        debug_conn(dl, conn, "received an RTSP Packet of type \"%s\":", req->method);
         debug_log_rtsp_message(dl, NULL, req);
       }
 
@@ -4532,12 +4424,10 @@ static void *rtsp_conversation_thread_func(void *pconn) {
           }
         }
         if (method_selected == 0) {
-          debug(2,
-                "Connection %d: (%s) unrecognised and unhandled rtsp request \"%s\". HTTP Response "
-                "Code "
-                "%d returned.",
-                conn->connection_number, get_category_string(conn->airplay_stream_category),
-                req->method, resp->respcode);
+          debug_conn(
+              2, conn,
+              "unrecognised and unhandled rtsp request \"%s\". HTTP Response Code %d returned.",
+              req->method, resp->respcode);
           debug_log_rtsp_message(dl, NULL, req);
 
           int y = req->contentlength;
@@ -4559,26 +4449,21 @@ static void *rtsp_conversation_thread_func(void *pconn) {
         }
       }
       if ((strcmp(req->method, "OPTIONS") != 0) && (strcmp(req->method, "POST") != 0)) {
-        debug(dl, "Connection %d: (%s) RTSP response:", conn->connection_number,
-              get_category_string(conn->airplay_stream_category));
+        debug_conn(dl, conn, "RTSP response:");
         debug_log_rtsp_message(dl, NULL, resp);
       }
       // if (conn->stop == 0) {
       int err = msg_write_response(conn, resp);
       if (err) {
-        debug(1,
-              "Connection %d: Unable to write an RTSP message response. Terminating the "
-              "connection.",
-              conn->connection_number);
+        debug_conn(1, conn,
+                   "Unable to write an RTSP message response. Terminating the connection.");
         struct linger so_linger;
         so_linger.l_onoff = 1; // "true"
         so_linger.l_linger = 0;
         err = setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, &so_linger, sizeof so_linger);
         if (err)
-          debug(1,
-                "Connection %d: Could not set the RTSP socket to abort due to a write error on "
-                "closing.",
-                conn->connection_number);
+          debug_conn(1, conn,
+                     "Could not set the RTSP socket to abort due to a write error on closing.");
         conn->stop = 1;
         // if (debuglev >= 1)
         //  debuglev = 3; // see what happens next
@@ -4589,7 +4474,7 @@ static void *rtsp_conversation_thread_func(void *pconn) {
     } else { // if the response is not rtsp_read_request_response_ok
       conn->stop = 1;
       if (reply == rtsp_read_request_response_read_error) {
-        debug(1, "Connection %d: Bad packet received.", conn->connection_number);
+        debug_conn(1, conn, "Bad packet received.");
         struct linger so_linger;
         so_linger.l_onoff = 1; // "true"
         so_linger.l_linger = 0;
@@ -4803,15 +4688,13 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
       socklen_t size_of_reply = sizeof(SOCKADDR);
       conn->fd = eintr_checked_accept(acceptfd, (struct sockaddr *)&conn->remote, &size_of_reply);
       if (conn->fd < 0) {
-        debug(1, "Connection %d: New connection on port %d not accepted:", conn->connection_number,
-              config.port);
+        debug_conn(1, conn, "New connection on port %d not accepted:", config.port);
         perror("failed to accept connection");
 
 #ifndef CONFIG_AIRPLAY_2
         // in Classic AirPlay, close the connection unless idle or interruptions allowed...
       } else if ((principal_conn != NULL) && (config.allow_session_interruption == 0)) {
-        debug(1, "Connection %d: %s session interruption not allowed", conn->connection_number,
-              get_category_string(conn->airplay_stream_category));
+        debug_conn(1, conn, "session interruption not allowed");
         safe_socket_close(&conn->fd);
 #endif
 
@@ -4867,8 +4750,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
 #else
 #define KEEP_ALIVE_OR_IDLE_OPTION TCP_KEEPIDLE
 #endif
-            debug(3, "Connection %d: set the keepAliveIdleTime to %d seconds.",
-                  conn->connection_number, keepAliveIdleTime);
+            debug_conn(3, conn, "set the keepAliveIdleTime to %d seconds.", keepAliveIdleTime);
             if (setsockopt(conn->fd, SOL_OPTION, KEEP_ALIVE_OR_IDLE_OPTION,
                            (void *)&keepAliveIdleTime, sizeof(keepAliveIdleTime))) {
               debug(1, "can't set the keepAliveIdleTime wait time");
@@ -4876,20 +4758,19 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
 // ---
 // if TCP_KEEPINTVL is defined...
 #ifdef TCP_KEEPINTVL
-            debug(3, "Connection %d: set the keepAliveCount to %d.", conn->connection_number,
-                  keepAliveCount);
+            debug_conn(3, conn, "set the keepAliveCount to %d.", keepAliveCount);
             if (setsockopt(conn->fd, SOL_OPTION, TCP_KEEPCNT, (void *)&keepAliveCount,
                            sizeof(keepAliveCount))) {
               debug(1, "can't set the keepAliveCount count");
             }
-            debug(3, "Connection %d: set the keepAliveCount interval to %d seconds.",
-                  conn->connection_number, keepAliveInterval);
+            debug_conn(3, conn, "set the keepAliveCount interval to %d seconds.",
+                       keepAliveInterval);
             if (setsockopt(conn->fd, SOL_OPTION, TCP_KEEPINTVL, (void *)&keepAliveInterval,
                            sizeof(keepAliveInterval))) {
               debug(1, "can't set the keepAliveCount count interval");
             };
 #endif
-            debug(3, "Connection %d: enable SO_KEEPALIVE.", conn->connection_number);
+            debug_conn(3, conn, "enable SO_KEEPALIVE.");
             int flags = 1;
             if (setsockopt(conn->fd, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags))) {
               debug(1, "can't set SO_KEEPALIVE.");
@@ -4928,9 +4809,8 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
           inet_ntop(conn->connection_ip_family, self_addr, conn->self_ip_string,
                     sizeof(conn->self_ip_string));
 
-          debug(3, "Connection %d: New connection from %s:%u to self at %s:%u.",
-                conn->connection_number, conn->client_ip_string, conn->client_rtsp_port,
-                conn->self_ip_string, conn->self_rtsp_port);
+          debug_conn(3, conn, "New connection from %s:%u to self at %s:%u.", conn->client_ip_string,
+                     conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
           conn->connection_start_time = get_absolute_time_in_ns();
         } else {
           debug(1, "Error figuring out Shairport Sync's own IP number.");

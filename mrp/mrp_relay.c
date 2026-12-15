@@ -166,12 +166,6 @@ static const char *mrp_type_name(uint64_t t) {
   }
 }
 
-// The name the controller gave itself in SETUP (e.g. "Mike Brady's iPhone"), for log messages.
-static const char *mrp_peer_name(rtsp_conn_info *conn) {
-  const char *name = conn->ap2_client_name;
-  return name != NULL ? name : "?";
-}
-
 // Close a connection. Setting its stop flag makes its thread exit and clean up for itself, but the
 // thread is usually blocked reading, so shut the socket down too, to wake it.
 // The event channel is shut down too, in case another thread is blocked sending on it to a
@@ -194,14 +188,13 @@ static void send_data_event(rtsp_conn_info *conn, int stream_id, const uint8_t *
   plist_t top = plist_new_dict();
   plist_dict_set_item(top, "params", params);
   ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
-  debug(3, "%s: MRP: sent %zu bytes on the event channel (stream %d), result %zd.",
-        get_connection_description(conn), length, stream_id, r);
+  debug_conn(3, conn, "MRP: sent %zu bytes on the event channel (stream %d), result %zd.", length,
+             stream_id, r);
   plist_free(top);
   if (r < 0 && conn->stop == 0) {
-    debug(1,
-          "%s: MRP: the controller did not accept the message, so this "
-          "connection is being closed.",
-          get_connection_description(conn));
+    debug_conn(1, conn,
+               "MRP: the controller did not accept the message, so this connection is being "
+               "closed.");
     close_connection(conn);
   }
 }
@@ -275,7 +268,14 @@ static const char *mrp_command_name(uint64_t c) {
 // message.
 static void log_relayed(rtsp_conn_info *conn, int to_source, int controller_stream,
                         int source_stream, const uint8_t *data, size_t length) {
-  size_t pos = 0;
+  // Do nothing, not even decoding, unless something will be output. The framing error is logged
+  // at level 2, each message at level 3, and its fields at MRP_LOG_RELAYED_FIELDS_LEVEL.
+  int level = debug_level();
+  if (level < 2)
+    return;
+  int log_messages = (level >= 3);
+  int log_fields = (MRP_LOG_RELAYED_FIELDS_LEVEL > 0) && (level >= MRP_LOG_RELAYED_FIELDS_LEVEL);
+
   char route[96];
   if (controller_stream > 0)
     snprintf(route, sizeof(route), to_source ? "controller stream %d -> source stream %d"
@@ -284,55 +284,57 @@ static void log_relayed(rtsp_conn_info *conn, int to_source, int controller_stre
              to_source ? source_stream : controller_stream);
   else
     snprintf(route, sizeof(route), "source stream %d -> no controller", source_stream);
-  char prefix[48];
-  snprintf(prefix, sizeof(prefix), to_source ? "MRP c%d>s%d " : "MRP s%d>c%d ",
-           to_source ? controller_stream : source_stream,
-           to_source ? source_stream : controller_stream);
+  char prefix[48] = "";
+  if (log_fields)
+    snprintf(prefix, sizeof(prefix), to_source ? "MRP c%d>s%d " : "MRP s%d>c%d ",
+             to_source ? controller_stream : source_stream,
+             to_source ? source_stream : controller_stream);
+  size_t pos = 0;
   while (pos < length) {
     uint64_t l;
     if (pb_read_varint(data, length, &pos, &l) != 0 || l > length - pos) {
-      debug(2, "Connection %d (\"%s\"): MRP: %s: message framing is not valid.",
-            conn->connection_number, mrp_peer_name(conn), route);
+      debug_conn(2, conn, "MRP: %s: message framing is not valid.", route);
       return;
     }
     const uint8_t *m = data + pos;
     size_t ml = (size_t)l;
     pos += ml;
-    uint64_t type = 0;
-    const uint8_t *ident = NULL;
-    size_t ident_length = 0;
-    size_t p = 0;
-    pb_field f;
-    while (pb_next(m, ml, &p, &f) == 1) {
-      if (f.field == 1 && f.wire == 0)
-        type = f.value;
-      else if (f.field == 2 && f.wire == 2) {
-        ident = f.data;
-        ident_length = f.length;
+    if (log_messages) {
+      uint64_t type = 0;
+      const uint8_t *ident = NULL;
+      size_t ident_length = 0;
+      size_t p = 0;
+      pb_field f;
+      while (pb_next(m, ml, &p, &f) == 1) {
+        if (f.field == 1 && f.wire == 0)
+          type = f.value;
+        else if (f.field == 2 && f.wire == 2) {
+          ident = f.data;
+          ident_length = f.length;
+        }
       }
+      char detail[128] = "";
+      pb_field ext, g;
+      if (type == MRP_TYPE_SEND_COMMAND && pb_find(m, ml, MRP_EXT_SEND_COMMAND, 2, &ext) &&
+          pb_find(ext.data, ext.length, 1, 0, &g))
+        snprintf(detail, sizeof(detail), ", command %llu (%s)", (unsigned long long)g.value,
+                 mrp_command_name(g.value));
+      else if (type == MRP_TYPE_SEND_COMMAND_RESULT &&
+               pb_find(m, ml, MRP_EXT_SEND_COMMAND_RESULT, 2, &ext)) {
+        // SendCommandResultMessage: sendError (1), handlerReturnStatus (2)
+        unsigned long long send_error = 0, status = 0;
+        if (pb_find(ext.data, ext.length, 1, 0, &g))
+          send_error = g.value;
+        if (pb_find(ext.data, ext.length, 2, 0, &g))
+          status = g.value;
+        snprintf(detail, sizeof(detail), ", sendError %llu, handlerReturnStatus %llu", send_error,
+                 status);
+      }
+      debug_conn(3, conn, "MRP: %s: %s (type %llu), %zu bytes, id %.*s%s.", route,
+                 type == 0 ? "ACKNOWLEDGE" : mrp_type_name(type), (unsigned long long)type, ml,
+                 (int)ident_length, ident != NULL ? (const char *)ident : "", detail);
     }
-    char detail[128] = "";
-    pb_field ext, g;
-    if (type == MRP_TYPE_SEND_COMMAND && pb_find(m, ml, MRP_EXT_SEND_COMMAND, 2, &ext) &&
-        pb_find(ext.data, ext.length, 1, 0, &g))
-      snprintf(detail, sizeof(detail), ", command %llu (%s)", (unsigned long long)g.value,
-               mrp_command_name(g.value));
-    else if (type == MRP_TYPE_SEND_COMMAND_RESULT &&
-             pb_find(m, ml, MRP_EXT_SEND_COMMAND_RESULT, 2, &ext)) {
-      // SendCommandResultMessage: sendError (1), handlerReturnStatus (2)
-      unsigned long long send_error = 0, status = 0;
-      if (pb_find(ext.data, ext.length, 1, 0, &g))
-        send_error = g.value;
-      if (pb_find(ext.data, ext.length, 2, 0, &g))
-        status = g.value;
-      snprintf(detail, sizeof(detail), ", sendError %llu, handlerReturnStatus %llu", send_error,
-               status);
-    }
-    debug(3, "Connection %d (\"%s\"): MRP: %s: %s (type %llu), %zu bytes, id %.*s%s.",
-          conn->connection_number, mrp_peer_name(conn), route,
-          type == 0 ? "ACKNOWLEDGE" : mrp_type_name(type), (unsigned long long)type, ml,
-          (int)ident_length, ident != NULL ? (const char *)ident : "", detail);
-    if (MRP_LOG_RELAYED_FIELDS_LEVEL > 0)
+    if (log_fields)
       pb_dump(MRP_LOG_RELAYED_FIELDS_LEVEL, prefix, m, ml);
   }
 }
@@ -460,8 +462,7 @@ static void pb_message(pb_buf *b, unsigned field, const pb_buf *sub) {
 static ssize_t send_framed_to_source(rtsp_conn_info *conn, int stream_id, const pb_buf *msg,
                                      const char *what) {
   if (msg->bad) {
-    debug(1, "Connection %d (\"%s\"): MRP: could not build a %s message.", conn->connection_number,
-          mrp_peer_name(conn), what);
+    debug_conn(1, conn, "MRP: could not build a %s message.", what);
     return -1;
   }
   uint8_t framed[1200];
@@ -476,8 +477,8 @@ static ssize_t send_framed_to_source(rtsp_conn_info *conn, int stream_id, const 
   plist_dict_set_item(top, "params", params);
   ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
   plist_free(top);
-  debug(2, "Connection %d (\"%s\"): MRP: sent %s (%zu bytes) to the source on stream %d, result %zd.",
-        conn->connection_number, mrp_peer_name(conn), what, f.used, stream_id, r);
+  debug_conn(2, conn, "MRP: sent %s (%zu bytes) to the source on stream %d, result %zd.", what,
+             f.used, stream_id, r);
   return r;
 }
 
@@ -631,8 +632,8 @@ ssize_t mrp_relay_send_session_create(rtsp_conn_info *conn) {
   free(uuid);
   ssize_t r = ap2_event_port_post_command_stream(conn, create, 0);
   plist_free(create);
-  debug(2, "Connection %d (\"%s\"): MRP: session requested from the source as stream %d, result %zd.",
-        conn->connection_number, mrp_peer_name(conn), sender_stream, r);
+  debug_conn(2, conn, "MRP: session requested from the source as stream %d, result %zd.",
+             sender_stream, r);
   if (r <= 0)
     return r; // not accepted: don't go on
 
@@ -668,8 +669,7 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
   size_t length = 0;
   uint8_t *data = pt_extract_data(req, &length);
   if (data == NULL) {
-    debug(2, "Connection %d (\"%s\"): MRP: POST /command has no params/data.",
-          conn->connection_number, mrp_peer_name(conn));
+    debug_conn(2, conn, "MRP: POST /command has no params/data.");
     return;
   }
 
@@ -688,8 +688,7 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
     }
   pthread_mutex_unlock(&pt_mutex);
   if (sender_stream == 0) {
-    debug(2, "Connection %d (\"%s\"): MRP: too many relay streams.", conn->connection_number,
-          mrp_peer_name(conn));
+    debug_conn(2, conn, "MRP: too many relay streams.");
     free(data);
     return;
   }
@@ -705,20 +704,20 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
     free(uuid);
     ssize_t r = pt_post_to_source(create, 0);
     plist_free(create);
-    debug(3,
-          "Connection %d (\"%s\"): MRP: session for controller stream %d requested from the "
-          "source as stream %d, result %zd.",
-          conn->connection_number, mrp_peer_name(conn), controller_stream, sender_stream, r);
+    debug_conn(3, conn,
+               "MRP: session for controller stream %d requested from the source as stream %d, "
+               "result %zd.",
+               controller_stream, sender_stream, r);
   }
 
   log_relayed(conn, 1, controller_stream, sender_stream, data, length);
   plist_t top = pt_data_plist(data, length);
   ssize_t r = pt_post_to_source(top, sender_stream);
   plist_free(top);
-  debug(3,
-        "Connection %d (\"%s\"): MRP: passed %zu bytes from controller stream %d to the source "
-        "(stream %d), result %zd.",
-        conn->connection_number, mrp_peer_name(conn), length, controller_stream, sender_stream, r);
+  debug_conn(3, conn,
+             "MRP: passed %zu bytes from controller stream %d to the source (stream %d), "
+             "result %zd.",
+             length, controller_stream, sender_stream, r);
   free(data);
 }
 
@@ -744,14 +743,12 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
       }
     pthread_mutex_unlock(&pt_mutex);
     if (!found) {
-      debug(3, "Connection %d: MRP: a message from the source for unknown stream %d.",
-            conn->connection_number, sender_stream);
+      debug_conn(3, conn, "MRP: a message from the source for unknown stream %d.", sender_stream);
       log_relayed(conn, 0, 0, sender_stream, data, length);
     }
     free(data);
   }
-  debug(3, "Connection %d: MRP: source stream %d: answered with an empty plist.",
-        conn->connection_number, sender_stream);
+  debug_conn(3, conn, "MRP: source stream %d: answered with an empty plist.", sender_stream);
   plist_t empty = plist_new_dict();
   plist_to_bin(empty, &resp->content, &resp->contentlength);
   plist_free(empty);
@@ -773,8 +770,8 @@ static void pt_close_all(void) {
   for (int i = 0; i < MRP_PT_MAX; i++)
     if (pt_map[i].conn != NULL) {
       rtsp_conn_info *c = pt_map[i].conn;
-      debug(1, "%s: MRP: closing this relay connection (stream %d).",
-            get_connection_description(c), pt_map[i].controller_stream);
+      debug_conn(1, c, "MRP: closing this relay connection (stream %d).",
+                 pt_map[i].controller_stream);
       if (c->stop == 0)
         close_connection(c);
       pt_map[i].conn = NULL;

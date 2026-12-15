@@ -768,12 +768,19 @@ uint8_t *base64_dec(char *input, int *outlen) {
 
   int bufsize = strlen(input) * 3 / 4 + 1;
   uint8_t *buf = malloc(bufsize);
-  int nread;
-
-  nread = BIO_read(b64, buf, bufsize);
+  int nread = -1;
+  if (buf != NULL)
+    nread = BIO_read(b64, buf, bufsize);
 
   BIO_free_all(b64);
 
+  // BIO_read returns 0 or a negative number if nothing could be decoded (e.g. the input is empty
+  // or not valid base64). Never pass a negative length back: return NULL and a length of 0.
+  if (nread <= 0) {
+    free(buf);
+    buf = NULL;
+    nread = 0;
+  }
   *outlen = nread;
   pthread_setcancelstate(oldState, NULL);
   return buf;
@@ -814,6 +821,7 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
   EVP_PKEY *rsaKey = PEM_read_bio_PrivateKey(bmem, NULL, NULL, NULL); // 1.0.2
   BIO_free(bmem);
   size_t ol = 0;
+  int succeeded = 0;
   if (rsaKey != NULL) {
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(rsaKey, NULL); // 1.0.2
     if (ctx != NULL) {
@@ -824,8 +832,10 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
           if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) > 0) {                 // 1.0.2
             if (EVP_PKEY_sign(ctx, NULL, &ol, (const unsigned char *)input, inlen) > 0) { // 1.0.2
               out = (unsigned char *)malloc(ol);
-              if (EVP_PKEY_sign(ctx, out, &ol, (const unsigned char *)input, inlen) > 0) { // 1.0.2
+              if ((out != NULL) &&
+                  (EVP_PKEY_sign(ctx, out, &ol, (const unsigned char *)input, inlen) > 0)) {
                 debug(3, "success with output length of %zu.", ol);
+                succeeded = 1;
               } else {
                 debug(1, "error 2 \"%s\" with EVP_PKEY_sign:",
                       ERR_error_string(ERR_get_error(), NULL));
@@ -848,16 +858,17 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
           if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) > 0) {
             /* Determine buffer length */
             if (EVP_PKEY_decrypt(ctx, NULL, &ol, (const unsigned char *)input, inlen) > 0) {
-              out = OPENSSL_malloc(ol);
+              out = malloc(ol); // the caller will free() it
               if (out != NULL) {
                 if (EVP_PKEY_decrypt(ctx, out, &ol, (const unsigned char *)input, inlen) > 0) {
                   debug(3, "decrypt success");
+                  succeeded = 1;
                 } else {
                   debug(1, "error \"%s\" with EVP_PKEY_decrypt:",
                         ERR_error_string(ERR_get_error(), NULL));
                 }
               } else {
-                debug(1, "OPENSSL_malloc failed");
+                debug(1, "malloc failed");
               }
             } else {
               debug(1,
@@ -883,6 +894,13 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
     EVP_PKEY_free(rsaKey); // 1.0.2
   } else {
     printf("error \"%s\" with EVP_PKEY_new:\n", ERR_error_string(ERR_get_error(), NULL));
+  }
+  // on failure, ol may still hold the size measured before the operation was tried, so don't
+  // let the caller mistake it for the size of a result
+  if (succeeded == 0) {
+    free(out);
+    out = NULL;
+    ol = 0;
   }
   *outlen = ol;
   pthread_setcancelstate(oldState, NULL);
@@ -997,6 +1015,14 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
       debug(1, "mbedtls_pk_encrypt error %d.", rc);
     break;
   case RSA_MODE_KEY:
+    // mbedtls_rsa_pkcs1_decrypt() takes no input length: it reads exactly one key length of
+    // input, so anything else (it comes from the client) must be rejected here.
+    if ((input == NULL) || (inlen < 0) || ((size_t)inlen != trsa->MBEDTLS_PRIVATE_V3_ONLY(len))) {
+      debug(1, "RSA key decryption: input of %d bytes, expected %zu.", inlen,
+            (size_t)trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
+      *outlen = 0;
+      break;
+    }
     mbedtls_rsa_set_padding(trsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA1);
     outbuf = malloc(trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
 #if MBEDTLS_VERSION_MAJOR == 3

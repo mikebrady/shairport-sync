@@ -29,6 +29,7 @@
 #include "../rtsp.h"
 #include <inttypes.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -430,4 +431,34 @@ const char *get_connection_description(rtsp_conn_info *conn) {
   const char *description = build_connection_description(conn);
   pthread_setcancelstate(previous_cancel_state, NULL);
   return description;
+}
+
+void _debug_conn(const char *filename, const int linenumber, int level, rtsp_conn_info *conn,
+                 const char *format, ...) {
+  if (level > debug_level())
+    return; // the message won't be output, so don't build anything
+  // don't let the thread be cancelled while the message is in the heap
+  int previous_cancel_state;
+  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
+  va_list args;
+  va_start(args, format);
+  va_list args_copy;
+  va_copy(args_copy, args);
+  int message_length = vsnprintf(NULL, 0, format, args_copy);
+  va_end(args_copy);
+  char *message = NULL;
+  if (message_length >= 0) {
+    message = malloc((size_t)message_length + 1);
+    if (message != NULL)
+      vsnprintf(message, (size_t)message_length + 1, format, args);
+  }
+  va_end(args);
+  if (message != NULL) {
+    _debug(filename, linenumber, level, "%s: %s", get_connection_description(conn), message);
+    free(message);
+  } else {
+    _debug(filename, linenumber, level, "%s: (the debug message could not be formatted)",
+           get_connection_description(conn));
+  }
+  pthread_setcancelstate(previous_cancel_state, NULL);
 }
