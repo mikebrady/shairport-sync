@@ -1,3 +1,15 @@
+Version 5.8.3-dev-20-gac503d86
+==
+**Update**
+* Make MRP Relay operation -- which [enables](#airplay-2-remote-control-from-other-apple-devices-control-centre-lock-screen-and-apps) Remote Control and artwork on other Apple devices -- the default on AirPlay 2 builds. The configuration flag `--with-mrp-relay` is no longer needed.
+
+  You can opt out or MRP Relay operation by including `--without-mrp-relay` at the `./configuration...` step.
+
+**Other Changes**
+* Tighten up state checking for PTP setup progression.
+* Check results of library calls and handle failures more comprehensively.
+* Make improvements to logging connection debug messages.
+
 Version 5.8.3-dev-14-gb168bcc6
 ==
 **Enhancement**
