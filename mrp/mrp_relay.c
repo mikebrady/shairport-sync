@@ -771,7 +771,7 @@ static void pt_close_all(void) {
   for (int i = 0; i < MRP_PT_MAX; i++)
     if (pt_map[i].conn != NULL) {
       rtsp_conn_info *c = pt_map[i].conn;
-      debug_conn(1, c, "MRP: closing this relay connection (stream %d).",
+      debug_conn(2, c, "MRP: closing this relay connection (stream %d).",
                  pt_map[i].controller_stream);
       if (c->stop == 0)
         close_connection(c);
