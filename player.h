@@ -523,7 +523,11 @@ typedef struct {
   uint64_t audio_format;
   uint64_t compression;
   unsigned char *session_key; // needs to be free'd at the end
-  char *ap2_client_name;      // needs to be free'd at teardown phase 2
+  // The client's name. Only the connection's own RTSP thread changes it, using set_ap2_client_name(),
+  // and only while holding ap2_client_name_lock. Any other thread must hold the lock while reading
+  // it: use copy_ap2_client_name() or get_connection_description().
+  char *ap2_client_name; // needs to be free'd at teardown phase 2
+  pthread_mutex_t ap2_client_name_lock;
 #ifdef CONFIG_MRP_RELAY
   int sender_supports_relay;  // 1 if the SETUP said senderSupportsRelay is true
   volatile int ap2_record_received; // set when a RECORD (AP2) has been received on this connection

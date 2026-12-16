@@ -547,7 +547,8 @@ static void mrp_build_device_info(rtsp_conn_info *conn, pb_buf *msg) {
   uint8_t di_mem[1000];
   pb_buf di = {di_mem, sizeof(di_mem), 0, 0};
   pb_new_uuid(&di, 1); // an identifier for the source: not in the SETUP, so made up
-  pb_string(&di, 2, conn->ap2_client_name);
+  char client_name[256]; // read under its lock: the name can change in the connection's thread
+  pb_string(&di, 2, copy_ap2_client_name(conn, client_name, sizeof(client_name)));
   pb_string(&di, 3, short_model);
   pb_string(&di, 4, conn->ap2_client_os_build);
   pb_string(&di, 5, "com.apple.mediaremoted");

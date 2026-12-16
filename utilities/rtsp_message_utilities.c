@@ -309,12 +309,9 @@ void _debug_log_rtsp_message(rtsp_conn_info *conn, const char *filename, const i
   if (level > debug_level())
     return;
   if ((prompt) && (*prompt != '\0')) { // okay to pass NULL or an empty list...
-#ifdef CONFIG_AIRPLAY_2
     if (conn != NULL)
-      _debug(filename, linenumber, level, "Connection %d (\"%s\"): %s", conn->connection_number,
-             conn->ap2_client_name != NULL ? conn->ap2_client_name : "?", prompt);
+      _debug(filename, linenumber, level, "%s: %s", get_connection_description(conn), prompt);
     else
-#endif
       _debug(filename, linenumber, level, "%s", prompt);
   }
   _debug_print_msg_headers(conn, filename, linenumber, level, message);
@@ -376,6 +373,32 @@ static void conn_description_make_key(void) {
   pthread_key_create(&conn_description_key, free); // each thread's buffers are free'd when it exits
 }
 
+#ifdef CONFIG_AIRPLAY_2
+// ap2_client_name can be replaced by the connection's own thread while other threads describe the
+// connection, so every change, and every read from another thread, holds ap2_client_name_lock.
+// Nothing else is locked while it's held. No cancellation points are reached while it's held.
+void set_ap2_client_name(rtsp_conn_info *conn, char *name) {
+  pthread_mutex_lock(&conn->ap2_client_name_lock);
+  char *old_name = conn->ap2_client_name;
+  conn->ap2_client_name = name;
+  pthread_mutex_unlock(&conn->ap2_client_name_lock);
+  free(old_name);
+}
+
+char *copy_ap2_client_name(rtsp_conn_info *conn, char *buf, size_t buf_size) {
+  char *response = NULL;
+  if ((buf != NULL) && (buf_size > 0)) {
+    pthread_mutex_lock(&conn->ap2_client_name_lock);
+    if (conn->ap2_client_name != NULL) {
+      snprintf(buf, buf_size, "%s", conn->ap2_client_name);
+      response = buf;
+    }
+    pthread_mutex_unlock(&conn->ap2_client_name_lock);
+  }
+  return response;
+}
+
+#endif
 static const char *build_connection_description(rtsp_conn_info *conn) {
   pthread_once(&conn_description_key_once, conn_description_make_key);
   conn_description_buffers *buffers = pthread_getspecific(conn_description_key);
@@ -424,7 +447,7 @@ static const char *build_connection_description(rtsp_conn_info *conn) {
     state = "awaiting stream setup";
     break;
   case connection_setup_awaiting_stream_teardown:
-    state = "awaiting stream teardown";
+    state = "stream setup complete";
     break;
   case connection_classic_setup_done:
     state = "classic setup done";
@@ -437,6 +460,8 @@ static const char *build_connection_description(rtsp_conn_info *conn) {
   // the client's name, if we have it, truncated if need be at a UTF-8 character boundary
   const char *name = NULL;
 #ifdef CONFIG_AIRPLAY_2
+  // hold the lock until the name has been copied into the description
+  pthread_mutex_lock(&conn->ap2_client_name_lock);
   if ((conn->ap2_client_name != NULL) && (conn->ap2_client_name[0] != '\0'))
     name = conn->ap2_client_name;
 #endif
@@ -457,6 +482,9 @@ static const char *build_connection_description(rtsp_conn_info *conn) {
   else
     snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s)",
              conn->connection_number, type, state);
+#ifdef CONFIG_AIRPLAY_2
+  pthread_mutex_unlock(&conn->ap2_client_name_lock);
+#endif
   return description;
 }
 

@@ -94,6 +94,7 @@
 #include "player.h"
 #include "rtp.h"
 #include "rtsp.h"
+#include "utilities/rtsp_message_utilities.h"
 
 #include "alac.h"
 
@@ -608,8 +609,8 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
   if (output_configuration != 0) {
     if (config.current_output_configuration != output_configuration) {
       output_configuration_changed = 1;
-      debug(2, "Connection %d: outgoing audio switching to: %s.", conn->connection_number,
-            short_format_description(output_configuration));
+      debug_conn(2, conn, "outgoing audio switching to: %s.",
+                 short_format_description(output_configuration));
     }
     config.current_output_configuration = output_configuration;
     char *output_device_channel_map = NULL;
@@ -1175,8 +1176,7 @@ void prepare_decoding_chain(rtsp_conn_info *conn, ssrc_t ssrc) {
       pthread_setcancelstate(oldState, NULL);
 
       conn->input_rate = get_ssrc_rate(ssrc);
-      debug(2, "Connection %d: set conn->input_rate: %u.", conn->connection_number,
-            conn->input_rate);
+      debug_conn(2, conn, "set conn->input_rate: %u.", conn->input_rate);
       if ((ssrc == ALAC_48000_S24_2) || (ssrc == ALAC_44100_S16_2)) {
         conn->frames_per_packet = 352;
       } else {
@@ -1543,8 +1543,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
     conn->ab_read = seqno;
     conn->ab_synced = 1;
     conn->first_packet_timestamp = 0;
-    debug(2, "Connection %d: synced by first packet, timestamp %u, seqno %u.",
-          conn->connection_number, actual_timestamp, seqno);
+    debug_conn(2, conn, "synced by first packet, timestamp %u, seqno %u.", actual_timestamp, seqno);
   }
   if (conn->ab_write ==
       seqno) { // if this is the expected packet (which could be the first packet...)
@@ -1624,7 +1623,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
                 PSA_SUCCESS ||
             psa_cipher_finish(&op, intermediate_buffer + olen, aeslen - olen, &flen) !=
                 PSA_SUCCESS) {
-          debug(1, "Connection %d: AES decryption failed.", conn->connection_number);
+          debug_conn(1, conn, "AES decryption failed.");
           psa_cipher_abort(&op);
         }
 #else
@@ -1670,11 +1669,10 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
           abuf->avframe = NULL;
         }
         if (len <= 8) {
-          debug(2,
-                "Connection %d, using FFMPEG on an ALAC_44100_S16_2 stream, a short audio packet "
-                "%u, rtptime %u, of length %zu has been decoded but not discarded. Contents "
-                "follow:",
-                conn->connection_number, seqno, actual_timestamp, len);
+          debug_conn(2, conn,
+                     "using FFMPEG on an ALAC_44100_S16_2 stream, a short audio packet %u, rtptime "
+                     "%u, of length %zu has been decoded but not discarded. Contents follow:",
+                     seqno, actual_timestamp, len);
           debug_print_buffer(2, data, len);
         }
 #else
@@ -1731,10 +1729,10 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
         abuf->avframe = NULL;
       }
       if (len <= 8) {
-        debug(2,
-              "Connection %d: using FFMPEG on a %s stream, a short audio packet %u, rtptime %u, "
-              "of length %zu has been decoded but not discarded. Contents follow:",
-              conn->connection_number, get_ssrc_name(ssrc), seqno, actual_timestamp, len);
+        debug_conn(2, conn,
+                   "using FFMPEG on a %s stream, a short audio packet %u, rtptime %u, of length "
+                   "%zu has been decoded but not discarded. Contents follow:",
+                   get_ssrc_name(ssrc), seqno, actual_timestamp, len);
         debug_print_buffer(2, data, len);
       }
       abuf->ready = 1;
@@ -2343,29 +2341,28 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
           // debug(1,"should_be frame is %u.",should_be_frame);
           int32_t frame_difference = thePacket->timestamp - should_be_frame;
           if (frame_difference < 0) {
-            debug(3,
-                  "Connection %d: dropping-out-of-date packet %u with timestamp %u. Lead time is "
-                  "%f seconds.",
-                  conn->connection_number, conn->ab_read, thePacket->timestamp,
-                  frame_difference * 1.0 / conn->input_rate + desired_lead_time * 0.000000001);
+            debug_conn(3, conn,
+                       "dropping-out-of-date packet %u with timestamp %u. Lead time is %f seconds.",
+                       conn->ab_read, thePacket->timestamp,
+                       frame_difference * 1.0 / conn->input_rate + desired_lead_time * 0.000000001);
             free_audio_buffer_payload(thePacket);
             conn->last_seqno_read = conn->ab_read;
             conn->ab_read++;
           } else {
             if (conn->first_packet_timestamp == 0)
-              debug(3,
-                    "Connection %d: accepting packet sequence number %u, ab_read: %u with "
-                    "timestamp %u. Lead time is %f seconds.",
-                    conn->connection_number, thePacket->sequence_number, conn->ab_read,
-                    thePacket->timestamp,
-                    frame_difference * 1.0 / conn->input_rate + desired_lead_time * 0.000000001);
+              debug_conn(3, conn,
+                         "accepting packet sequence number %u, ab_read: %u with timestamp %u. Lead "
+                         "time is %f seconds.",
+                         thePacket->sequence_number, conn->ab_read, thePacket->timestamp,
+                         frame_difference * 1.0 / conn->input_rate +
+                             desired_lead_time * 0.000000001);
             out_of_date = 0;
           }
         } else {
           if (thePacket == NULL)
-            debug(2, "Connection %d: packet %u is empty.", conn->connection_number, conn->ab_read);
+            debug_conn(2, conn, "packet %u is empty.", conn->ab_read);
           else
-            debug(3, "Connection %d: packet %u not ready.", conn->connection_number, conn->ab_read);
+            debug_conn(3, conn, "packet %u not ready.", conn->ab_read);
           conn->ab_read++;
           conn->last_seqno_read++; // don' let it trigger the missing packet warning...
         }
@@ -2392,8 +2389,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                     conn->connection_number, curframe->timestamp, curframe->timestamp_gap);
             if (resync_requested != 0)
           */
-          debug(2, "Connection %d: reset first_packet_timestamp resync_requested.",
-                conn->connection_number);
+          debug_conn(2, conn, "reset first_packet_timestamp resync_requested.");
           conn->ab_buffering = 1;
           conn->first_packet_timestamp = 0;
           conn->first_packet_time_to_play = 0;
@@ -2423,11 +2419,9 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 // it looks like aliasing has happened
                 // jump to the new incoming stuff...
                 conn->ab_read = curframe->sequence_number;
-                debug(1, "Connection %d: aliasing of buffer index -- reset.",
-                      conn->connection_number);
+                debug_conn(1, conn, "aliasing of buffer index -- reset.");
               } else {
-                debug(1, "Connection %d: inconsistent sequence numbers detected",
-                      conn->connection_number);
+                debug_conn(1, conn, "inconsistent sequence numbers detected");
               }
             }
           }
@@ -2440,8 +2434,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 conn->first_packet_timestamp =
                     curframe->timestamp; // we will keep buffering until we are
                                          // supposed to start playing this
-                debug(2, "Connection %d: first packet timestamp is %u.", conn->connection_number,
-                      conn->first_packet_timestamp);
+                debug_conn(2, conn, "first packet timestamp is %u.", conn->first_packet_timestamp);
 
                 // Even though it'll be some time before the first frame will be output
                 // (and thus some time before the resampling chain is needed),
@@ -2536,8 +2529,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 int64_t lt = conn->first_packet_time_to_play - get_absolute_time_in_ns();
 
                 // can't be too late because we skipped late packets already, FLW.
-                debug(2, "Connection %d: lead time for first frame %u: %f seconds.",
-                      conn->connection_number, conn->first_packet_timestamp, lt * 0.000000001);
+                debug_conn(2, conn, "lead time for first frame %u: %f seconds.",
+                           conn->first_packet_timestamp, lt * 0.000000001);
               }
 
               if (conn->first_packet_time_to_play != 0) {
@@ -2802,7 +2795,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
         // wait if the buffer is empty
         if ((conn->ab_synced != 0) && (conn->ab_read == conn->ab_write)) { // the buffer is empty!
           if (notified_buffer_empty == 0) {
-            debug(4, "Connection %d: Buffer Empty", conn->connection_number);
+            debug_conn(4, conn, "Buffer Empty");
             notified_buffer_empty = 1;
             // reset_input_flow_metrics(conn); // don't do a full flush parameters reset
             // conn->initial_reference_time = 0;
@@ -2892,8 +2885,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
           debug(2, "setting up software resampler for %s for the first time.",
                 get_ssrc_name(curframe->ssrc));
         } else {
-          debug(2, "Connection %d: queued audio buffers switching to \"%s\".",
-                conn->connection_number, get_ssrc_name(curframe->ssrc));
+          debug_conn(2, conn, "queued audio buffers switching to \"%s\".",
+                     get_ssrc_name(curframe->ssrc));
           clear_software_resampler(conn);
           // ask the backend if it can give us its best choice for an ffmpeg configuration:
         }
@@ -3442,14 +3435,13 @@ void player_thread_cleanup_handler(void *arg) {
     if ((config.decoder_in_use == 1 << decoder_ffmpeg_alac) && (avflush(conn) > 1))
       debug(1, "ffmpeg flush at stop!");
 #endif
-    debug(2, "Connection %d: player: stop the output backend.", conn->connection_number);
+    debug_conn(2, conn, "player: stop the output backend.");
     config.output->stop();
   }
 
   int oldState;
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
-  debug(3, "Connection %d: player thread main loop exit via player_thread_cleanup_handler.",
-        conn->connection_number);
+  debug_conn(3, conn, "player thread main loop exit via player_thread_cleanup_handler.");
 
   if ((conn->at_least_one_frame_seen_this_session != 0) && (config.statistics_requested)) {
     int64_t time_playing = get_absolute_time_in_ns() - conn->playstart;
@@ -3487,20 +3479,16 @@ void player_thread_cleanup_handler(void *arg) {
   if (conn->airplay_type == ap_2) {
     debug(2, "Cancelling AP2 timing, control and audio threads...");
     if (conn->airplay_stream_type == realtime_stream) {
-      debug(2, "Connection %d: Delete Realtime Audio Stream thread", conn->connection_number);
+      debug_conn(2, conn, "Delete Realtime Audio Stream thread");
       pthread_cancel(conn->rtp_realtime_audio_thread);
       pthread_join(conn->rtp_realtime_audio_thread, NULL);
 
     } else if (conn->airplay_stream_type == buffered_stream) {
 
-      debug(3,
-            "Connection %d: Delete Buffered Audio Stream thread by player_thread_cleanup_handler",
-            conn->connection_number);
+      debug_conn(3, conn, "Delete Buffered Audio Stream thread by player_thread_cleanup_handler");
       pthread_cancel(conn->rtp_buffered_audio_thread);
       pthread_join(conn->rtp_buffered_audio_thread, NULL);
-      debug(3,
-            "Connection %d: Deleted Buffered Audio Stream thread by player_thread_cleanup_handler",
-            conn->connection_number);
+      debug_conn(3, conn, "Deleted Buffered Audio Stream thread by player_thread_cleanup_handler");
     } else {
       die("Unrecognised Stream Type");
     }
@@ -3579,7 +3567,7 @@ void player_thread_cleanup_handler(void *arg) {
 #endif
 
   pthread_setcancelstate(oldState, NULL);
-  debug(2, "Connection %d: player terminated.", conn->connection_number);
+  debug_conn(2, conn, "player terminated.");
 }
 
 void *player_thread_func(void *arg) {
@@ -3674,7 +3662,7 @@ void *player_thread_func(void *arg) {
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DECRYPT);
     psa_set_key_algorithm(&attr, PSA_ALG_CBC_NO_PADDING);
     if (psa_import_key(&attr, conn->stream.aeskey, 16, &conn->dctx) != PSA_SUCCESS)
-      debug(1, "Connection %d: can not import the AES key.", conn->connection_number);
+      debug_conn(1, conn, "can not import the AES key.");
 #else
     memset(&conn->dctx, 0, sizeof(mbedtls_aes_context));
     mbedtls_aes_setkey_dec(&conn->dctx, conn->stream.aeskey, 128);
@@ -3794,7 +3782,7 @@ void *player_thread_func(void *arg) {
 #ifdef CONFIG_AIRPLAY_2
   if (conn->timing_type == ts_ntp) {
 #endif
-    debug(3, "Connection %d: creating audio/contol/timing threads.", conn->connection_number);
+    debug_conn(3, conn, "creating audio/contol/timing threads.");
     // create and start the timing, control and audio receiver threads
     if (named_pthread_create(&conn->rtp_audio_thread, NULL, &rtp_audio_receiver, (void *)conn,
                              "ap1_audio_%d", conn->connection_number) != 0)
@@ -4313,14 +4301,15 @@ void *player_thread_func(void *arg) {
                   send_ssnc_stream_description("Realtime", get_ssrc_name(conn->incoming_ssrc));
 #endif
                   if (config.statistics_requested) {
-                    if (conn->ap2_client_name == NULL)
+                    char client_name[128];
+                    if (copy_ap2_client_name(conn, client_name, sizeof(client_name)) == NULL)
                       inform("Connection %d: AirPlay 2 Realtime playback. "
                              "Input format: %s. Output format: %s.",
                              conn->connection_number, get_ssrc_name(conn->incoming_ssrc), "");
                     else
                       inform("Connection %d: AirPlay 2 Realtime playback. "
                              "Source: \"%s\". Input format: %s. Output format: %s.",
-                             conn->connection_number, conn->ap2_client_name,
+                             conn->connection_number, client_name,
                              get_ssrc_name(conn->incoming_ssrc), short_description);
                   }
                 }
@@ -4330,8 +4319,8 @@ void *player_thread_func(void *arg) {
 #endif
 
                 if (config.statistics_requested) {
-
-                  if (conn->ap2_client_name == NULL)
+                  char client_name[128];
+                  if (copy_ap2_client_name(conn, client_name, sizeof(client_name)) == NULL)
                     inform("Connection %d: AirPlay 2 Buffered playback. "
                            "Input format: %s. Output format: %s.",
                            conn->connection_number, get_ssrc_name(conn->incoming_ssrc),
@@ -4339,7 +4328,7 @@ void *player_thread_func(void *arg) {
                   else
                     inform("Connection %d: AirPlay 2 Buffered playback. "
                            "Source: \"%s\". Input format: %s. Output format: %s.",
-                           conn->connection_number, conn->ap2_client_name,
+                           conn->connection_number, client_name,
                            get_ssrc_name(conn->incoming_ssrc), short_description);
                 }
               }
@@ -5419,8 +5408,8 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       conn->fix_volume = temp_fix_volume;
     }
     if (conn != NULL)
-      debug(4, "Connection %d: AirPlay Volume set to %.3f, Output Level set to: %.2f dB.",
-            conn->connection_number, airplay_volume, scaled_attenuation / 100.0);
+      debug_conn(4, conn, "AirPlay Volume set to %.3f, Output Level set to: %.2f dB.",
+                 airplay_volume, scaled_attenuation / 100.0);
     else
       debug(3, "AirPlay Volume set to %.3f, Output Level set to: %.2f dB. NULL conn.",
             airplay_volume, scaled_attenuation / 100.0);
@@ -5506,7 +5495,7 @@ static void export_session_identity(rtsp_conn_info *conn) {
 }
 
 int player_play(rtsp_conn_info *conn) {
-  debug(2, "Connection %d: player_play.", conn->connection_number);
+  debug_conn(2, conn, "player_play.");
   export_session_identity(conn);
   command_start(); // before startup, and before the prepare() method runs
   // give the output device as much advance warning as possible to get ready
@@ -5525,11 +5514,10 @@ int player_play(rtsp_conn_info *conn) {
     int rc = named_pthread_create_with_priority(pt, 3, player_thread_func, (void *)conn,
                                                 "player_%d", conn->connection_number);
     if (rc)
-      debug(1, "Connection %d: error creating player_thread: %s", conn->connection_number,
-            strerror(errno));
+      debug_conn(1, conn, "error creating player_thread: %s", strerror(errno));
     conn->player_thread = pt; // set _after_ creation of thread
   } else {
-    debug(1, "Connection %d: player thread already exists.", conn->connection_number);
+    debug_conn(1, conn, "player thread already exists.");
   }
   pthread_cleanup_pop(1); // release the player_create_delete_mutex
 #ifdef CONFIG_METADATA
@@ -5541,7 +5529,7 @@ int player_play(rtsp_conn_info *conn) {
 
 int player_stop(rtsp_conn_info *conn) {
   // note -- this may be called from another connection thread.
-  debug(2, "Connection %d: player_stop.", conn->connection_number);
+  debug_conn(2, conn, "player_stop.");
   int response = 0; // okay
   pthread_mutex_lock_and_cleanup_push(&conn->player_create_delete_mutex);
   pthread_t *pt = conn->player_thread;
@@ -5553,10 +5541,9 @@ int player_stop(rtsp_conn_info *conn) {
     if (pthread_join(*pt, NULL) == -1) {
       char errorstring[1024];
       strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-      debug(1, "Connection %d: error %d joining player thread: \"%s\".", conn->connection_number,
-            errno, (char *)errorstring);
+      debug_conn(1, conn, "error %d joining player thread: \"%s\".", errno, (char *)errorstring);
     } else {
-      debug(2, "Connection %d: player_stop successful.", conn->connection_number);
+      debug_conn(2, conn, "player_stop successful.");
     }
     free(pt);
     // reset_anchor_info(conn); // say the clock is no longer valid
@@ -5565,7 +5552,7 @@ int player_stop(rtsp_conn_info *conn) {
 #endif
     response = 0; // deleted
   } else {
-    debug(2, "Connection %d: no player thread.", conn->connection_number);
+    debug_conn(2, conn, "no player thread.");
     response = -1; // already deleted or never created...
   }
   pthread_cleanup_pop(1); // release the player_create_delete_mutex

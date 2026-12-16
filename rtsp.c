@@ -199,8 +199,7 @@ void cancel_all_RTSP_threads(airplay_stream_c stream_category, int except_this_o
          (stream_category == unspecified_stream_category))) {
       pthread_cancel(conns[i]->thread);
 #ifdef CONFIG_AIRPLAY_2
-      debug(2, "Connection %d from \"%s\": %s cancelled.", conns[i]->connection_number,
-            conns[i]->ap2_client_name, get_category_string(conns[i]->airplay_stream_category));
+      debug_conn(2, conns[i], "cancelled.");
 #endif
     }
   }
@@ -208,10 +207,12 @@ void cancel_all_RTSP_threads(airplay_stream_c stream_category, int except_this_o
     if ((conns[i] != NULL) && (conns[i]->connection_number != except_this_one) &&
         ((conns[i]->airplay_stream_category == stream_category) ||
          (stream_category == unspecified_stream_category))) {
-      debug(2, "Connection %d: %s joining....", conns[i]->connection_number,
-            get_category_string(conns[i]->airplay_stream_category));
+      debug_conn(2, conns[i], "joining....");
       pthread_join(conns[i]->thread, NULL);
       debug_conn(2, conns[i], "thread joined.");
+#ifdef CONFIG_AIRPLAY_2
+      pthread_mutex_destroy(&conns[i]->ap2_client_name_lock);
+#endif
       free(conns[i]);
       conns[i] = NULL;
     }
@@ -233,12 +234,14 @@ void cleanup_threads(void) {
       debug_conn(4, conns[i], "found its RTSP connection thread in a non-running state.");
       pthread_join(conns[i]->thread, &retval);
       debug_conn(4, conns[i], "deleted in cleanup.");
+#ifdef CONFIG_AIRPLAY_2
+      pthread_mutex_destroy(&conns[i]->ap2_client_name_lock);
+#endif
       free(conns[i]);
       conns[i] = NULL;
     }
     if (conns[i] != NULL) {
-      debug(4, "Airplay Volume for connection %d is %.6f.", conns[i]->connection_number,
-            suggested_volume(conns[i]));
+      debug_conn(4, conns[i], "AirPlay volume is %.6f.", suggested_volume(conns[i]));
       connection_count++;
     }
   }
@@ -317,7 +320,7 @@ void stop_play() {
 #endif
   pthread_rwlock_wrlock(&principal_conn_lock);
   if (principal_conn != NULL) {
-    debug(1, "Connection %d: stop and close this connection.", principal_conn->connection_number);
+    debug_conn(1, principal_conn, "stop and close this connection.");
     terminate_conn(principal_conn->connection_number);
 #ifdef CONFIG_AIRPLAY_2
     if (principal_conn->airplay_gid) {
@@ -400,9 +403,7 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
       debug_conn(2, conn, "already has principal_conn.");
     } else {
       if (principal_conn != NULL)
-        debug(2, "Connection %d: (%s) is requested to relinquish principal_conn.",
-              principal_conn->connection_number,
-              get_category_string(principal_conn->airplay_stream_category));
+        debug_conn(2, principal_conn, "is requested to relinquish principal_conn.");
       debug_conn(2, conn, "request to acquire principal_conn.");
     }
 
@@ -423,8 +424,7 @@ play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption) 
       
       response = play_lock_acquired_without_breaking_in;
     } else if (allow_session_interruption != 0) { // principal conn is not NULL,
-      debug(4, "Connection %d: (%s) about to be terminated.", principal_conn->connection_number,
-            get_category_string(principal_conn->airplay_stream_category));
+      debug_conn(4, principal_conn, "about to be terminated.");
       rtsp_conn_info *previous_principal_conn = principal_conn;
       principal_conn = conn; // make the conn the new principal_conn
       debug_conn(4, conn, "is pre-empting play lock from connection %d.",
@@ -2225,9 +2225,9 @@ void handle_post(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
 
   char *hdr = msg_get_header(req, "X-Apple-Client-Name");
   if (hdr) {
-    if (conn->ap2_client_name)
-      free(conn->ap2_client_name);
-    conn->ap2_client_name = xstrdup(hdr);
+    // only replace the name if it has changed, so other threads rarely need to wait for the lock
+    if ((conn->ap2_client_name == NULL) || (strcmp(conn->ap2_client_name, hdr) != 0))
+      set_ap2_client_name(conn, xstrdup(hdr));
   }
   
 #ifdef CONFIG_AIRPLAY_2
@@ -2506,14 +2506,16 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
     const char *src_ip = principal_conn->client_ip_string;
     if (strncmp(src_ip, "::ffff:", 7) == 0)
       src_ip += 7;
+    char principal_name[128]; // the principal connection's name may change in its own thread
+    if (copy_ap2_client_name(principal_conn, principal_name, sizeof(principal_name)) == NULL)
+      snprintf(principal_name, sizeof(principal_name), "?");
     debug_conn(
         2, conn,
         "remote control connection from %s, %s the source of the audio, which is Connection %d "
         "(\"%s\", %s).",
         rc_ip,
         strcmp(rc_ip, src_ip) == 0 ? "from the same device as" : "from a different device to",
-        principal_conn->connection_number,
-        principal_conn->ap2_client_name != NULL ? principal_conn->ap2_client_name : "?", src_ip);
+        principal_conn->connection_number, principal_name, src_ip);
   }
   pthread_cleanup_pop(1);
 }
@@ -2533,9 +2535,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 
   plist_t nameItem = plist_dict_get_item(messagePlist, "name");
   if (nameItem != NULL) {
-    if (conn->ap2_client_name)
-      free(conn->ap2_client_name);
-    plist_get_string_val(nameItem, &conn->ap2_client_name); // we need to free it!
+    char *name = NULL;
+    plist_get_string_val(nameItem, &name); // set_ap2_client_name() takes ownership of it
+    set_ap2_client_name(conn, name);
   }
 
   // see if the incoming plist contains a "streams" array
@@ -4299,10 +4301,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
 #ifdef CONFIG_METADATA
     clear_ap2_client_identity(conn);
 #endif
-    if (conn->ap2_client_name) {
-      free(conn->ap2_client_name);
-      conn->ap2_client_name = NULL;
-    }
+    set_ap2_client_name(conn, NULL);
 #ifdef CONFIG_MRP_RELAY
     free(conn->ap2_client_model);
     conn->ap2_client_model = NULL;
@@ -4710,6 +4709,10 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
       pthread_cleanup_push(malloc_cleanup, &conn);
       memset(conn, 0, sizeof(rtsp_conn_info));
       conn->connection_number = RTSP_connection_index++;
+#ifdef CONFIG_AIRPLAY_2
+      if (pthread_mutex_init(&conn->ap2_client_name_lock, NULL) != 0)
+        die("Couldn't initialise the client name lock for an rtsp_conn_info record.");
+#endif
       // debug(2, "Connection %d is at: 0x%" PRIxPTR ".", conn->connection_number, (uintptr_t)conn);
 
       // this means that the OPTIONS string we send before getting an ANNOUNCE is for AirPlay 2
@@ -4876,7 +4879,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         }
 #endif
 
-        debug(3, "Successfully created RTSP receiver thread %d.", conn->connection_number);
+        debug_conn(3, conn, "successfully created the RTSP receiver thread.");
         conn->running = 1; // this must happen before the thread is tracked
         track_thread(conn);
         release_conn = 0; // successfully initialised

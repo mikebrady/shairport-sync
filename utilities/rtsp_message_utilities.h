@@ -11,6 +11,14 @@ char *msg_get_header(rtsp_message *msg, char *name);
 // a description of the connection, for use in debug() messages. Do not free it.
 const char *get_connection_description(rtsp_conn_info *conn);
 
+#ifdef CONFIG_AIRPLAY_2
+// Replace the client's name, taking ownership of name (which may be NULL). The old one is freed.
+// Call only from the connection's own RTSP thread.
+void set_ap2_client_name(rtsp_conn_info *conn, char *name);
+// Copy the client's name into buf, safely from any thread. Returns buf, or NULL if there's no name.
+char *copy_ap2_client_name(rtsp_conn_info *conn, char *buf, size_t buf_size);
+#endif
+
 // debug() with the connection's description in front of the message, e.g.
 //   debug_conn(2, conn, "RTSP closed by client.");
 // gives
