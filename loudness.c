@@ -1,5 +1,6 @@
 #include "loudness.h"
 #include "common.h"
+#include "utilities/rtsp_message_utilities.h"
 #include <math.h>
 
 #define MAXCHANNELS 8
@@ -65,7 +66,7 @@ void loudness_update(rtsp_conn_info *conn) {
     if ((conn->fix_volume != loudness_fix_volume_parameter) ||
         (conn->input_rate != loudness_rate_parameter) ||
         (config.loudness_reference_volume_db != loudness_volume_reference_parameter)) {
-      debug(1, "update loudness parameters");
+      debug_conn(1, conn, "update loudness parameters");
       float new_volume = 20 * log10((double)conn->fix_volume / 65536);
       _loudness_set_volume(&lps, new_volume, conn->input_rate);
       // _loudness_set_volume(&loudness_r, new_volume, conn->input_rate);

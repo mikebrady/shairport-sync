@@ -680,7 +680,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
     debug_conn(1, conn, "rtsp_read_request: can't get a buffer.");
     reply = rtsp_read_request_response_error;
   } else {
-    debug(4, "buf is allocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
+    debug_conn(4, conn, "buf is allocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
     pthread_cleanup_push(malloc_cleanup, &buf);
     ssize_t nread;
     ssize_t inbuf = 0;
@@ -770,7 +770,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
           // goto shutdown;
         } else {
           buf = bigger_buf;
-          debug(4, "buf is reallocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
+          debug_conn(4, conn, "buf is reallocated at 0x%" PRIxPTR ".", (uintptr_t)buf);
           buflen = msg_size;
         }
       }
@@ -787,8 +787,8 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
         if (warning_message_sent == 0) {
           uint64_t time_now = get_absolute_time_in_ns();
           if (time_now > threshold_time) { // it's taking too long
-            debug(1, "Error receiving metadata from source -- transmission seems "
-                     "to be stalled.");
+            debug_conn(1, conn,
+                       "Error receiving metadata from source -- transmission seems to be stalled.");
 #ifdef CONFIG_METADATA
             send_ssnc_metadata('stal', NULL, 0, 1);
 #endif
@@ -797,7 +797,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
         }
 
         if (conn->stop != 0) {
-          debug(1, "RTSP shutdown requested.");
+          debug_conn(1, conn, "RTSP shutdown requested.");
           reply = rtsp_read_request_response_immediate_shutdown_requested;
           // goto shutdown;
         } else {
@@ -857,7 +857,7 @@ enum rtsp_read_request_response rtsp_read_request(rtsp_conn_info *conn, rtsp_mes
     // shutdown:
     if (reply != rtsp_read_request_response_ok) {
       if (*the_packet != NULL) {
-        debug(3, "Freeing the_packet");
+        debug_conn(3, conn, "Freeing the_packet");
         msg_free(the_packet);
       }
       release_buffer = 1; // allow the buffer to be released
@@ -940,8 +940,8 @@ int msg_write_response(rtsp_conn_info *conn, rtsp_message *resp) {
   }
 
   if (found == 0)
-    debug(1, "can't find text for response code %d. Using \"%s\" instead.", resp->respcode,
-          respcode_text);
+    debug_conn(1, conn, "can't find text for response code %d. Using \"%s\" instead.",
+               resp->respcode, respcode_text);
 
   if (response_header_append(conn, 1, headers, &header_length, "RTSP/1.0 %d %s\r\n",
                              resp->respcode, respcode_text) != 0)
@@ -1135,18 +1135,18 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
   char localString[256];
   if (add_pstring_to_malloc("acl=0", &qualifier_response_data, &qualifier_response_data_length) ==
       0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   if (add_pstring_to_malloc("btaddr=00:00:00:00:00:00", &qualifier_response_data,
                             &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "deviceid=%s", config.airplay_device_id),
           &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "fex=%s", config.airplay_fex),
           &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   /*
     uint64_t features_hi = 0x0001C340445D0A00L;
@@ -1164,7 +1164,7 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
                                      "features=0x%" PRIX64 ",0x%" PRIX64 "", features_lo,
                                      features_hi),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   // if (add_pstring_to_malloc("rsf=0x0", &qualifier_response_data,
   //                             &qualifier_response_data_length) == 0)
   //   debug(1, "Problem");
@@ -1172,7 +1172,7 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "flags=0x%x", config.airplay_statusflags),
           &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if ((conn != NULL) && (conn->airplay_gid != 0)) {
     snprintf(localString, sizeof(localString), "gid=%s", conn->airplay_gid);
@@ -1182,7 +1182,7 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
 
   if (add_pstring_to_malloc(localString, &qualifier_response_data,
                             &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   int gcgl = 0;
   if (conn != NULL)
@@ -1191,11 +1191,11 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
   // should have igl here;
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "igl=%d", 0),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "gcgl=%d", gcgl),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "pgid=%s", config.airplay_pgid),
@@ -1203,32 +1203,32 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
 
     if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "pgcgl=%d", gcgl),
                               &qualifier_response_data, &qualifier_response_data_length) == 0)
-      debug(1, "Problem");
+      debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "model=%s", config.model),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   if (add_pstring_to_malloc("protovers=1.1", &qualifier_response_data,
                             &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "pi=%s", config.airplay_pi),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "psi=%s", config.airplay_psi),
           &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "pk=%s", config.pk_string),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   if (add_pstring_to_malloc(
           bnprintf(localString, sizeof(localString), "srcvers=%s", config.srcvers),
           &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
 
   // if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "osvers=%s",
   // config.osvers),
@@ -1237,7 +1237,7 @@ void generateTxtDataValueInfo(rtsp_conn_info *conn, void **response, size_t *res
 
   if (add_pstring_to_malloc(bnprintf(localString, sizeof(localString), "vv=%u", config.vv),
                             &qualifier_response_data, &qualifier_response_data_length) == 0)
-    debug(1, "Problem");
+    debug_conn(1, conn, "Problem");
   *response = qualifier_response_data;
   *responseLength = qualifier_response_data_length;
 }
@@ -1249,7 +1249,7 @@ plist_t generateInfoPlist(rtsp_conn_info *conn) {
                     &response_plist);
 
   if (response_plist == NULL) {
-    debug(1, "generateInfoPlist plist not created!");
+    debug_conn(1, conn, "generateInfoPlist plist not created!");
   } else {
     pthread_rwlock_rdlock(&principal_conn_lock); // don't let the principal_conn be changed
     pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
@@ -1311,7 +1311,7 @@ plist_t generateInfoPlist(rtsp_conn_info *conn) {
       }
       plist_dict_set_item(supported_formats_plist, "bufferStream",
                           plist_new_uint(bufferStreamFormats));
-      debug(4, "bufferedStream formats: 0x%" PRIX64 ".", bufferStreamFormats);
+      debug_conn(4, conn, "bufferedStream formats: 0x%" PRIX64 ".", bufferStreamFormats);
       plist_dict_set_item(response_plist, "supportedFormats", supported_formats_plist);
     }
   }
@@ -1373,21 +1373,21 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
 
     plist_t qualifier = plist_dict_get_item(info_plist, "qualifier");
     if (qualifier == NULL) {
-      debug(1, "GET /info Stage 1: plist->qualifier was NULL");
+      debug_conn(1, conn, "GET /info Stage 1: plist->qualifier was NULL");
       goto user_fail;
     }
     if (plist_array_get_size(qualifier) < 1) {
-      debug(1, "GET /info Stage 1: plist->qualifier array length < 1");
+      debug_conn(1, conn, "GET /info Stage 1: plist->qualifier array length < 1");
       goto user_fail;
     }
     plist_t qualifier_array_value = plist_array_get_item(qualifier, 0);
     char *qualifier_array_val_cstr = NULL;
     plist_get_string_val(qualifier_array_value, &qualifier_array_val_cstr);
     if (qualifier_array_val_cstr == NULL) {
-      debug(1, "GET /info Stage 1: first item in qualifier array not a string");
+      debug_conn(1, conn, "GET /info Stage 1: first item in qualifier array not a string");
       goto user_fail;
     }
-    debug(3, "GET /info Stage 1: qualifier: %s", qualifier_array_val_cstr);
+    debug_conn(3, conn, "GET /info Stage 1: qualifier: %s", qualifier_array_val_cstr);
     plist_free(info_plist);
     free(qualifier_array_val_cstr);
 
@@ -1404,7 +1404,7 @@ void handle_get_info(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
     if (msg_set_plist_content(conn, resp, response_plist) == 0) {
       resp->respcode = 200;
     } else {
-      debug(1, "GET /info Stage 1: response bplist not created!");
+      debug_conn(1, conn, "GET /info Stage 1: response bplist not created!");
       resp->respcode = 500;
     }
     plist_free(response_plist);
@@ -1449,40 +1449,40 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
   if (messagePlist != NULL) {
     plist_t item = plist_dict_get_item(messagePlist, "flushFromSeq");
     if (item == NULL) {
-      debug(4, "Can't find a flushFromSeq");
+      debug_conn(4, conn, "Can't find a flushFromSeq");
     } else {
       flushFromValid = 1;
       plist_get_uint_val(item, &flushFromSeq);
-      debug(3, "flushFromSeq is %" PRId64 ".", flushFromSeq & 0x7fffff);
+      debug_conn(3, conn, "flushFromSeq is %" PRId64 ".", flushFromSeq & 0x7fffff);
     }
 
     item = plist_dict_get_item(messagePlist, "flushFromTS");
     if (item == NULL) {
       if (flushFromValid != 0)
-        debug(1, "flushFromSeq without flushFromTS!");
+        debug_conn(1, conn, "flushFromSeq without flushFromTS!");
       else
-        debug(4, "Can't find a flushFromTS");
+        debug_conn(4, conn, "Can't find a flushFromTS");
     } else {
       plist_get_uint_val(item, &flushFromTS);
       if (flushFromValid == 0)
-        debug(1, "flushFromTS without flushFromSeq!");
-      debug(3, "flushFromTS is %" PRId64 ".", flushFromTS);
+        debug_conn(1, conn, "flushFromTS without flushFromSeq!");
+      debug_conn(3, conn, "flushFromTS is %" PRId64 ".", flushFromTS);
     }
 
     item = plist_dict_get_item(messagePlist, "flushUntilSeq");
     if (item == NULL) {
-      debug(1, "Can't find the flushUntilSeq");
+      debug_conn(1, conn, "Can't find the flushUntilSeq");
     } else {
       plist_get_uint_val(item, &flushUntilSeq);
-      debug(4, "flushUntilSeq is %" PRId64 ".", flushUntilSeq & 0x7fffff);
+      debug_conn(4, conn, "flushUntilSeq is %" PRId64 ".", flushUntilSeq & 0x7fffff);
     }
 
     item = plist_dict_get_item(messagePlist, "flushUntilTS");
     if (item == NULL) {
-      debug(1, "Can't find the flushUntilTS");
+      debug_conn(1, conn, "Can't find the flushUntilTS");
     } else {
       plist_get_uint_val(item, &flushUntilTS);
-      debug(4, "flushUntilTS is %" PRId64 ".", flushUntilTS);
+      debug_conn(4, conn, "flushUntilTS is %" PRId64 ".", flushUntilTS);
     }
 
     pthread_mutex_lock(&conn->flush_mutex);
@@ -1563,21 +1563,21 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
     if (item != NULL) {
       plist_t item_2 = plist_dict_get_item(messagePlist, "networkTimeTimelineID");
       if (item_2 == NULL) {
-        debug(1, "Can't identify the Clock ID of the player.");
+        debug_conn(1, conn, "Can't identify the Clock ID of the player.");
       } else {
         uint64_t nid;
         plist_get_uint_val(item_2, &nid);
-        debug(3, "networkTimeTimelineID \"%" PRIx64 "\".", nid);
+        debug_conn(3, conn, "networkTimeTimelineID \"%" PRIx64 "\".", nid);
         conn->networkTimeTimelineID = nid;
       }
       uint64_t networkTimeSecs;
       plist_get_uint_val(item, &networkTimeSecs);
-      debug(3, "anchor networkTimeSecs is %" PRIu64 ".", networkTimeSecs);
+      debug_conn(3, conn, "anchor networkTimeSecs is %" PRIu64 ".", networkTimeSecs);
 
       item = plist_dict_get_item(messagePlist, "networkTimeFrac");
       uint64_t networkTimeFrac;
       plist_get_uint_val(item, &networkTimeFrac);
-      debug(3, "anchor networkTimeFrac is 0%" PRIu64 ".", networkTimeFrac);
+      debug_conn(3, conn, "anchor networkTimeFrac is 0%" PRIu64 ".", networkTimeFrac);
       // it looks like the networkTimeFrac is a fraction where the msb is work 1/2, the
       // next 1/4 and so on
       // now, convert the network time and fraction into nanoseconds
@@ -1588,7 +1588,7 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
       networkTimeSecs = networkTimeSecs * 1000000000; // turn the whole seconds into ns
       uint64_t anchorTimeNanoseconds = networkTimeSecs + networkTimeFrac;
 
-      debug(3, "anchorTimeNanoseconds looks like %" PRIu64 ".", anchorTimeNanoseconds);
+      debug_conn(3, conn, "anchorTimeNanoseconds looks like %" PRIu64 ".", anchorTimeNanoseconds);
 
       item = plist_dict_get_item(messagePlist, "rtpTime");
       uint64_t rtpTime;
@@ -1605,7 +1605,7 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
     if (item != NULL) {
       uint64_t rate;
       plist_get_uint_val(item, &rate);
-      debug(3, "anchor rate 0x%016" PRIx64 ".", rate);
+      debug_conn(3, conn, "anchor rate 0x%016" PRIx64 ".", rate);
       pthread_mutex_lock_and_cleanup_push(&conn->flush_mutex);
       conn->ap2_rate = rate;
       if ((rate & 1) != 0) {
@@ -1642,7 +1642,7 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
     }
     pthread_cleanup_pop(1); // plist_free the messagePlist;
   } else {
-    debug(1, "missing plist!");
+    debug_conn(1, conn, "missing plist!");
   }
   resp->respcode = 200;
 }
@@ -1653,7 +1653,7 @@ void handle_get(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   if (strcmp(req->path, "/info") == 0) {
     handle_get_info(conn, req, resp);
   } else {
-    debug(1, "Unhandled GET, path \"%s\".", req->path);
+    debug_conn(1, conn, "Unhandled GET, path \"%s\".", req->path);
     resp->respcode = 501; // Not Implemented
   }
 }
@@ -1759,7 +1759,7 @@ void handle_pair_add(rtsp_conn_info *conn __attribute__((unused)), rtsp_message 
   int ret = pair_add(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_add_cb, NULL,
                      (const uint8_t *)req->content, req->contentlength);
   if (ret < 0) {
-    debug(1, "pair-add returned an error");
+    debug_conn(1, conn, "pair-add returned an error");
     resp->respcode = 451;
     return;
   }
@@ -1777,7 +1777,7 @@ void handle_pair_list(rtsp_conn_info *conn __attribute__((unused)), rtsp_message
   int ret = pair_list(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_list_cb, NULL,
                       (const uint8_t *)req->content, req->contentlength);
   if (ret < 0) {
-    debug(1, "pair-list returned an error");
+    debug_conn(1, conn, "pair-list returned an error");
     resp->respcode = 451;
     return;
   }
@@ -1795,7 +1795,7 @@ void handle_pair_remove(rtsp_conn_info *conn __attribute__((unused)), rtsp_messa
   int ret = pair_remove(PAIR_SERVER_HOMEKIT, &body, &body_len, pairing_remove_cb, NULL,
                         (const uint8_t *)req->content, req->contentlength);
   if (ret < 0) {
-    debug(1, "pair-remove returned an error");
+    debug_conn(1, conn, "pair-remove returned an error");
     resp->respcode = 451;
     return;
   }
@@ -1825,7 +1825,7 @@ void handle_pair_verify(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *r
     conn->ap2_pairing_context.verify_ctx =
         pair_verify_new(PAIR_SERVER_HOMEKIT, NULL, NULL, NULL, config.airplay_device_id);
     if (!conn->ap2_pairing_context.verify_ctx) {
-      debug(1, "Error creating verify context");
+      debug_conn(1, conn, "Error creating verify context");
       resp->respcode = 500; // Internal Server Error
       goto out;
     }
@@ -1834,7 +1834,7 @@ void handle_pair_verify(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *r
   ret = pair_verify(&body, &body_len, conn->ap2_pairing_context.verify_ctx,
                     (const uint8_t *)req->content, req->contentlength);
   if (ret < 0) {
-    debug(1, "%s", pair_verify_errmsg(conn->ap2_pairing_context.verify_ctx));
+    debug_conn(1, conn, "%s", pair_verify_errmsg(conn->ap2_pairing_context.verify_ctx));
     resp->respcode = 470; // Connection Authorization Required
     goto out;
   }
@@ -1893,7 +1893,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
     conn->ap2_pairing_context.setup_ctx =
         pair_setup_new(PAIR_SERVER_HOMEKIT, config.password, NULL, NULL, config.airplay_device_id);
     if (!conn->ap2_pairing_context.setup_ctx) {
-      debug(1, "Error creating setup context");
+      debug_conn(1, conn, "Error creating setup context");
       resp->respcode = 500; // Internal Server Error
       goto out;
     }
@@ -1902,7 +1902,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
   ret = pair_setup(&body, &body_len, conn->ap2_pairing_context.setup_ctx,
                    (const uint8_t *)req->content, req->contentlength);
   if (ret < 0) {
-    debug(1, "%s", pair_setup_errmsg(conn->ap2_pairing_context.setup_ctx));
+    debug_conn(1, conn, "%s", pair_setup_errmsg(conn->ap2_pairing_context.setup_ctx));
     resp->respcode = 470; // Connection Authorization Required
     goto out;
   }
@@ -1916,7 +1916,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
                         conn->pair_setup_result->shared_secret_len,
                         ""); // last argument is the (possible) dynamic salt suffix
     if (!conn->ap2_pairing_context.control_cipher_bundle.cipher_ctx) {
-      debug(1, "Error setting up rtsp control channel ciphering");
+      debug_conn(1, conn, "Error setting up rtsp control channel ciphering");
       goto out;
     }
     conn->ap2_pairing_context.control_cipher_bundle.description = xstrdup("Control Stream");
@@ -1926,7 +1926,7 @@ void handle_pair_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *re
                         conn->pair_setup_result->shared_secret_len,
                         ""); // last argument is the (possible) dynamic salt suffix
     if (!conn->ap2_pairing_context.event_cipher_bundle.cipher_ctx) {
-      debug(1, "Error setting up rtsp event channel ciphering");
+      debug_conn(1, conn, "Error setting up rtsp event channel ciphering");
       goto out;
     }
     conn->ap2_pairing_context.event_cipher_bundle.description = xstrdup("Event Stream");
@@ -2005,7 +2005,7 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
   //       req->content[mode_pos], req->content[type_pos], req->content[seq_pos]);
 
   if (req->content[version_pos] != 3 || req->content[type_pos] != setup_message_type) {
-    debug(1, "Unsupported FP version.");
+    debug_conn(1, conn, "Unsupported FP version.");
   }
 
   char *response = NULL;
@@ -2036,7 +2036,7 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
   }
 
   if (response == NULL) {
-    debug(1, "Cannot create a response.");
+    debug_conn(1, conn, "Cannot create a response.");
   }
 
   resp->content = response; // these will be freed when the data is sent
@@ -2093,15 +2093,16 @@ void handle_configure(rtsp_conn_info *conn __attribute__((unused)),
           // leave the response dict empty
         }
       } else {
-        debug(4, "no Enable_HK_Access_Control item in POST /configure ConfigurationDictionary");
+        debug_conn(4, conn,
+                   "no Enable_HK_Access_Control item in POST /configure ConfigurationDictionary");
       }
-      debug(4, "enable_HK_Access_Control is %u.", enable_HK_Access_Control);
+      debug_conn(4, conn, "enable_HK_Access_Control is %u.", enable_HK_Access_Control);
     } else {
-      debug(1, "no ConfigurationDictionary in POST /configure plist");
+      debug_conn(1, conn, "no ConfigurationDictionary in POST /configure plist");
     }
     plist_free(messagePlist);
   } else {
-    debug(1, "no plist in POST /configure request");
+    debug_conn(1, conn, "no plist in POST /configure request");
   }
 
 
@@ -2209,7 +2210,7 @@ void handle_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     }
 #endif
   } else {
-    debug(1, "handle_command called for a non-AirPlay 2 connection");
+    debug_conn(1, conn, "handle_command called for a non-AirPlay 2 connection");
   }
   resp->respcode = 200;
 }
@@ -2347,7 +2348,7 @@ void handle_teardown(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message 
   // receiver if and when it exits.
 
   if (conn->player_thread) {
-    debug(2, "TEARDOWN (Classic) is stopping a player thread before exiting...");
+    debug_conn(2, conn, "TEARDOWN (Classic) is stopping a player thread before exiting...");
     player_stop(conn);                    // this nulls the player_thread and cancels the threads...
     activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
   }
@@ -2428,7 +2429,7 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
         rtptime = uatoi(p + 1); // unsigned integer -- up to 2^32-1
     }
   }
-  debug(2, "RTSP Flush Requested: %u.", rtptime);
+  debug_conn(2, conn, "RTSP Flush Requested: %u.", rtptime);
   if ((conn != NULL) && (conn == principal_conn)) {
     player_flush(rtptime, conn); // will not crash even it there is no player thread.
     resp->respcode = 200;
@@ -2509,13 +2510,13 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
     char principal_name[128]; // the principal connection's name may change in its own thread
     if (copy_ap2_client_name(principal_conn, principal_name, sizeof(principal_name)) == NULL)
       snprintf(principal_name, sizeof(principal_name), "?");
-    debug_conn(
-        2, conn,
-        "remote control connection from %s, %s the source of the audio, which is Connection %d "
-        "(\"%s\", %s).",
-        rc_ip,
-        strcmp(rc_ip, src_ip) == 0 ? "from the same device as" : "from a different device to",
-        principal_conn->connection_number, principal_name, src_ip);
+    debug_conn(2, conn,
+               "remote control connection from %s, %s the source of the audio, which is Connection "
+               "%d (\"%s\", %s).",
+               rc_ip,
+               strcmp(rc_ip, src_ip) == 0 ? "from the same device as"
+                                          : "from a different device to",
+               principal_conn->connection_number, principal_name, src_ip);
   }
   pthread_cleanup_pop(1);
 }
@@ -2625,10 +2626,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                   free(conn->airplay_gid);
                 conn->airplay_gid = gid; // it'll be free'd later on...
               } else {
-                debug(1, "Invalid groupUUID");
+                debug_conn(1, conn, "Invalid groupUUID");
               }
             } else {
-              debug(3, "No groupUUID in SETUP");
+              debug_conn(3, conn, "No groupUUID in SETUP");
             }
   
             // See if the group contains a group leader
@@ -2638,9 +2639,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               uint8_t value = 0;
               plist_get_bool_val(groupContainsGroupLeader, &value);
               conn->groupContainsGroupLeader = value;
-              debug(3, "Updated groupContainsGroupLeader to %u", conn->groupContainsGroupLeader);
+              debug_conn(3, conn, "Updated groupContainsGroupLeader to %u",
+                         conn->groupContainsGroupLeader);
             } else {
-              debug(3, "No groupContainsGroupLeader in SETUP");
+              debug_conn(3, conn, "No groupContainsGroupLeader in SETUP");
             }
   
   #ifdef CONFIG_MRP_RELAY
@@ -2711,7 +2713,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 
               // Create an event handler thread...
               if (conn->rtp_event_thread != NULL)
-                debug(1, "previous rtp_event_thread allocation not freed, it seems.");
+                debug_conn(1, conn, "previous rtp_event_thread allocation not freed, it seems.");
               conn->ap2_event_receiver_exited = 0;
               conn->rtp_event_thread = malloc(sizeof(pthread_t));
               if (conn->rtp_event_thread == NULL)
@@ -2889,7 +2891,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           if (item != NULL) {
             plist_get_data_val(item, (char **)&conn->session_key,
                                &item_value); // item_value is the session key length (?)
-            debug(4, "session_key length is %" PRIu64 ".", item_value);
+            debug_conn(4, conn, "session_key length is %" PRIu64 ".", item_value);
             // The session key is used later as a fixed 32-byte ChaCha20-Poly1305-IETF
             // key (see rtp.c). Reject any other length instead of reading past the end
             // of a short key on every packet decrypt.
@@ -2919,7 +2921,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             conn->compressionType = item_value;
             // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
           } else {
-            debug(1, "No compression type (ct) property found in setup.");
+            debug_conn(1, conn, "No compression type (ct) property found in setup.");
           }
     
           // get the max frames per packet
@@ -2927,7 +2929,8 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           if (item != NULL) {
             plist_get_uint_val(item, &item_value);
             // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
-            debug(3, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".", item_value);
+            debug_conn(3, conn, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".",
+                       item_value);
             conn->frames_per_packet = item_value;
           } else {
             warn("No frames per packet (spf) property found in setup!");
@@ -3003,7 +3006,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               plist_get_uint_val(item, &item_value);
               // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
               conn->input_rate = item_value;
-              debug(4, "Set conn->input_rate: %u.", conn->input_rate);
+              debug_conn(4, conn, "Set conn->input_rate: %u.", conn->input_rate);
             } else {
               debug_conn(1, conn, "No sample rate (sr) property found in setup.");
             }
@@ -3012,7 +3015,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             if (item != NULL) {
               plist_get_uint_val(item, &item_value);
               conn->frames_per_packet = item_value;
-              debug(4, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
+              debug_conn(4, conn, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
             } else {
               debug_conn(1, conn, "No samples per frame (spf) property found in setup.");
             }
@@ -3035,8 +3038,8 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
             plist_dict_set_item(stream0dict, "dataPort",
                                 plist_new_uint(conn->local_realtime_audio_port));
-    
-            debug(2, "Realtime Stream Play");
+
+            debug_conn(2, conn, "Realtime Stream Play");
             activity_monitor_signify_activity(1);
             player_play(conn);
     
@@ -3053,7 +3056,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
               // seems to be only the initial format -- it seems as if it can change dynamically
             } else {
-              debug(1, "No audio format (audioFormat) property found in setup.");
+              debug_conn(1, conn, "No audio format (audioFormat) property found in setup.");
             }
     
             // bind a new TCP port and get a socket
@@ -3097,7 +3100,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             conn->rtp_running = 1; // hack!
           } break;
           case 130: {
-            debug(1, "Remote Control Setup Received on a PTP connection.");
+            debug_conn(1, conn, "Remote Control Setup Received on a PTP connection.");
             debug_log_rtsp_message(2, "Incoming message", req);
           } break;
           default:
@@ -3477,7 +3480,7 @@ static void handle_get_parameter(__attribute__((unused)) rtsp_conn_info *conn, r
       resp->content = p;
       resp->contentlength = snprintf(p, 128, "\r\nvolume: %.6f\r\n", suggested_volume(conn));
     } else {
-      debug(1, "Couldn't allocate space for a response.");
+      debug_conn(1, conn, "Couldn't allocate space for a response.");
     }
   }
   resp->respcode = 200;
@@ -3517,9 +3520,9 @@ static void handle_set_parameter(rtsp_conn_info *conn, rtsp_message *req, rtsp_m
     // not all items have RTP-time stuff in them, which is okay
 
     if (!strncmp(ct, "application/x-dmap-tagged", 25)) {
-      debug(4, "received metadata tags in SET_PARAMETER request.");
+      debug_conn(4, conn, "received metadata tags in SET_PARAMETER request.");
       if (p == NULL)
-        debug(1, "Missing RTP-Time info for metadata");
+        debug_conn(1, conn, "Missing RTP-Time info for metadata");
       if (p)
         send_metadata('ssnc', 'mdst', p + 1, strlen(p + 1), req, 1); // metadata starting
       else
@@ -3542,7 +3545,7 @@ static void handle_set_parameter(rtsp_conn_info *conn, rtsp_message *req, rtsp_m
         // note: the image/type tag isn't reliable, so it's not being sent
         // -- best look at the first few bytes of the image
         if (p == NULL)
-          debug(1, "Missing RTP-Time info for picture item");
+          debug_conn(1, conn, "Missing RTP-Time info for picture item");
         if (p)
           send_metadata('ssnc', 'pcst', p + 1, strlen(p + 1), req, 1); // picture starting
         else
@@ -3557,12 +3560,12 @@ static void handle_set_parameter(rtsp_conn_info *conn, rtsp_message *req, rtsp_m
           send_metadata('ssnc', 'pcen', NULL, 0, NULL,
                         0); // picture ending, if rtptime is not available
       } else {
-        debug(1, "Ignore received picture item (include_cover_art = no).");
+        debug_conn(1, conn, "Ignore received picture item (include_cover_art = no).");
       }
     } else
 #endif
         if (!strncmp(ct, "text/parameters", 15)) {
-      debug(3, "received parameters in SET_PARAMETER request.");
+      debug_conn(3, conn, "received parameters in SET_PARAMETER request.");
       handle_set_parameter_parameter(conn, req, resp); // this could be volume or progress
     } else {
       debug_conn(1, conn, "received unknown Content-Type \"%s\" in SET_PARAMETER request.", ct);
@@ -3672,10 +3675,10 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
       }
   
       if (pUncompressedCDAudio) {
-        debug(2, "An uncompressed PCM stream has been detected.");
+        debug_conn(2, conn, "An uncompressed PCM stream has been detected.");
         conn->stream.type = ast_uncompressed;
         conn->frames_per_packet = 352; // number of audio frames per packet.
-        debug(2, "Set conn->input_rate: 44100");
+        debug_conn(2, conn, "Set conn->input_rate: 44100");
         conn->input_rate = 44100;
         conn->input_num_channels = 2;
         conn->input_bit_depth = 16;
@@ -3703,17 +3706,17 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
   
       if (pssid) {
         uint32_t ssid = uatoi(pssid);
-        debug(3, "Synchronisation Source Identifier: %08X,%u", ssid, ssid);
+        debug_conn(3, conn, "Synchronisation Source Identifier: %08X,%u", ssid, ssid);
       }
   
       if (pminlatency) {
         conn->minimum_latency = atoi(pminlatency);
-        debug(3, "Minimum latency %d specified", conn->minimum_latency);
+        debug_conn(3, conn, "Minimum latency %d specified", conn->minimum_latency);
       }
   
       if (pmaxlatency) {
         conn->maximum_latency = atoi(pmaxlatency);
-        debug(3, "Maximum latency %d specified", conn->maximum_latency);
+        debug_conn(3, conn, "Maximum latency %d specified", conn->maximum_latency);
       }
   
       if ((paesiv == NULL) && (prsaaeskey == NULL)) {
@@ -3762,8 +3765,8 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
       // so only treat the stream as ALAC if it wasn't already identified as uncompressed PCM
       if ((pfmtp) && (pUncompressedCDAudio == NULL)) {
         conn->stream.type = ast_apple_lossless;
-        debug(3, "An ALAC stream has been detected.");
-  
+        debug_conn(3, conn, "An ALAC stream has been detected.");
+
         // Set reasonable connection defaults
         conn->stream.fmtp[0] = 96;
         conn->stream.fmtp[1] = 352;
@@ -3792,7 +3795,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
         // done later).
         conn->frames_per_packet = conn->stream.fmtp[1]; // number of audio frames per packet.
         conn->input_rate = conn->stream.fmtp[11];
-        debug(2, "Set conn->input_rate: %u.", conn->input_rate);
+        debug_conn(2, conn, "Set conn->input_rate: %u.", conn->input_rate);
         conn->input_num_channels = conn->stream.fmtp[7];
         conn->input_bit_depth = conn->stream.fmtp[3];
         conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
@@ -3818,7 +3821,7 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
             p = strchr(p, '/');
             if (p) {
               conn->AirPlayVersion = atoi(p + 1);
-              debug(2, "AirPlay version %d detected.", conn->AirPlayVersion);
+              debug_conn(2, conn, "AirPlay version %d detected.", conn->AirPlayVersion);
             }
           }
           conn->input_format_is_valid = 1;
@@ -4204,7 +4207,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
 
     if (conn->player_thread) {
-      debug(4, "player stop in rtsp_conversation_thread_cleanup_function");
+      debug_conn(4, conn, "player stop in rtsp_conversation_thread_cleanup_function");
       player_stop(conn); // this nulls the player_thread and cancels the threads...
       activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
     }
@@ -4397,7 +4400,7 @@ static void *rtsp_conversation_thread_func(void *pconn) {
     int i;
     for (i = 0; i < nconns; i++) {
       if ((conns[i] != NULL) && (conns[i]->connection_number == 0)) {
-        debug(1, "conns[%d] has a Connection Number of 0!", i);
+        debug_conn(1, conn, "conns[%d] has a Connection Number of 0!", i);
       }
     }
     pthread_mutex_unlock(&conns_lock);
@@ -4475,7 +4478,7 @@ static void *rtsp_conversation_thread_func(void *pconn) {
               obfp += 2;
             };
             *obfp = 0;
-            debug(dl, "Content: \"%s\".", obf);
+            debug_conn(dl, conn, "Content: \"%s\".", obf);
           }
         }
       }
@@ -4511,7 +4514,8 @@ static void *rtsp_conversation_thread_func(void *pconn) {
         so_linger.l_linger = 0;
         int err = setsockopt(conn->fd, SOL_SOCKET, SO_LINGER, &so_linger, sizeof so_linger);
         if (err)
-          debug(1, "Could not set the RTSP socket to abort due to a read error on closing.");
+          debug_conn(1, conn,
+                     "Could not set the RTSP socket to abort due to a read error on closing.");
       } else if (reply == rtsp_read_request_response_bad_packet) {
         conn->stop = 0; // don't stop for a bad packet
         char *response_text = "RTSP/1.0 400 Bad Request\r\nServer: AirTunes/105.1\r\n\r\n";
@@ -4519,12 +4523,14 @@ static void *rtsp_conversation_thread_func(void *pconn) {
         if (lreply == -1) {
           char errorstring[1024];
           strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-          debug(1, "rtsp_read_request_response_bad_packet write response error %d: \"%s\".", errno,
-                (char *)errorstring);
+          debug_conn(1, conn,
+                     "rtsp_read_request_response_bad_packet write response error %d: \"%s\".",
+                     errno, (char *)errorstring);
         } else if (lreply != (ssize_t)strlen(response_text)) {
-          debug(1,
-                "rtsp_read_request_response_bad_packet write %zd bytes requested but %d written.",
-                strlen(response_text), reply);
+          debug_conn(
+              1, conn,
+              "rtsp_read_request_response_bad_packet write %zd bytes requested but %d written.",
+              strlen(response_text), reply);
         }
       }
     }
@@ -4792,7 +4798,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
             debug_conn(3, conn, "set the keepAliveIdleTime to %d seconds.", keepAliveIdleTime);
             if (setsockopt(conn->fd, SOL_OPTION, KEEP_ALIVE_OR_IDLE_OPTION,
                            (void *)&keepAliveIdleTime, sizeof(keepAliveIdleTime))) {
-              debug(1, "can't set the keepAliveIdleTime wait time");
+              debug_conn(1, conn, "can't set the keepAliveIdleTime wait time");
             }
 // ---
 // if TCP_KEEPINTVL is defined...
@@ -4800,19 +4806,19 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
             debug_conn(3, conn, "set the keepAliveCount to %d.", keepAliveCount);
             if (setsockopt(conn->fd, SOL_OPTION, TCP_KEEPCNT, (void *)&keepAliveCount,
                            sizeof(keepAliveCount))) {
-              debug(1, "can't set the keepAliveCount count");
+              debug_conn(1, conn, "can't set the keepAliveCount count");
             }
             debug_conn(3, conn, "set the keepAliveCount interval to %d seconds.",
                        keepAliveInterval);
             if (setsockopt(conn->fd, SOL_OPTION, TCP_KEEPINTVL, (void *)&keepAliveInterval,
                            sizeof(keepAliveInterval))) {
-              debug(1, "can't set the keepAliveCount count interval");
+              debug_conn(1, conn, "can't set the keepAliveCount count interval");
             };
 #endif
             debug_conn(3, conn, "enable SO_KEEPALIVE.");
             int flags = 1;
             if (setsockopt(conn->fd, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags))) {
-              debug(1, "can't set SO_KEEPALIVE.");
+              debug_conn(1, conn, "can't set SO_KEEPALIVE.");
             }
 #endif
           }
@@ -4852,7 +4858,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
                      conn->client_rtsp_port, conn->self_ip_string, conn->self_rtsp_port);
           conn->connection_start_time = get_absolute_time_in_ns();
         } else {
-          debug(1, "Error figuring out Shairport Sync's own IP number.");
+          debug_conn(1, conn, "Error figuring out Shairport Sync's own IP number.");
         }
 
         ret = named_pthread_create(&conn->thread, NULL, rtsp_conversation_thread_func, conn,

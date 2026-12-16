@@ -425,7 +425,7 @@ void clear_decoding_chain(rtsp_conn_info *conn) {
 
 void clear_software_resampler(rtsp_conn_info *conn) {
   if (conn->swr != NULL) {
-    debug(2, "clear_software_resampler");
+    debug_conn(2, conn, "clear_software_resampler");
     pthread_cleanup_push(swr_alloc_cleanup_handler, &conn->swr);
     pthread_cleanup_pop(1); // deallocate the swr
     conn->swr = NULL;
@@ -583,7 +583,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
     channels = 8;
     break;
   default:
-    debug(1, "Can't set rate for %s.", get_ssrc_name(ssrc));
+    debug_conn(1, conn, "Can't set rate for %s.", get_ssrc_name(ssrc));
     break;
   }
 
@@ -620,15 +620,15 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
 
     // create a software resampler
     if (conn->swr != NULL) {
-      debug(3, "software resampler already set up");
+      debug_conn(3, conn, "software resampler already set up");
       if (swr_is_initialized(conn->swr)) {
-        debug(3, "software resampler already initialised -- close it...");
+        debug_conn(3, conn, "software resampler already initialised -- close it...");
         swr_close(conn->swr);
       }
-      debug(3, "software resampler free it...");
+      debug_conn(3, conn, "software resampler free it...");
       swr_free(&conn->swr);
       if (conn->swr == NULL) {
-        debug(3, "software resampler released");
+        debug_conn(3, conn, "software resampler released");
       }
     }
 
@@ -667,7 +667,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
       output_layout = config.eight_channel_layout; // assume no mixdown
     } break;
     default:
-      debug(1, "unexpected SSRC: 0x%0x", ssrc);
+      debug_conn(1, conn, "unexpected SSRC: 0x%0x", ssrc);
       break;
     }
 
@@ -779,8 +779,9 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
     // #endif
     int sres = swr_init(swr);
     if (sres != 0)
-      debug(1, "swr_init returned %d with SSRC of 0x%0x and LIBAVUTIL_VERSION_MAJOR of %u.", sres,
-            ssrc, LIBAVUTIL_VERSION_MAJOR);
+      debug_conn(1, conn,
+                 "swr_init returned %d with SSRC of 0x%0x and LIBAVUTIL_VERSION_MAJOR of %u.", sres,
+                 ssrc, LIBAVUTIL_VERSION_MAJOR);
 
     typedef struct {
       char *name;
@@ -836,7 +837,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
         conn->resampler_output_channels =
             (int64_t)av_get_channel_layout_nb_channels((uint64_t)resampler_output_channel_layout);
       } else {
-        debug(1, "Error %d getting resampler output channel layout.", res);
+        debug_conn(1, conn, "Error %d getting resampler output channel layout.", res);
       }
     }
     int64_t mask = 1;
@@ -864,13 +865,13 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
     }
 
     if (strlen(resampler_channel_list) == 0) {
-      debug(3, "resampler output channel list is empty.");
+      debug_conn(3, conn, "resampler output channel list is empty.");
     } else {
-      debug(3, "resampler output channel list: %s.", resampler_channel_list);
+      debug_conn(3, conn, "resampler output channel list: %s.", resampler_channel_list);
     }
 
     if (output_device_channel_map != NULL) {
-      debug(3, "output device's channel map is: \"%s\".", output_device_channel_map);
+      debug_conn(3, conn, "output device's channel map is: \"%s\".", output_device_channel_map);
       // free(output_device_channel_map);
       // output_device_channel_map = NULL;
     }
@@ -931,10 +932,10 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
 
       for (c = 0; c < 64; c++)
         if (resampler_channels[c].name != NULL)
-          debug(3, "audio channel %u is \"%s\".", c, resampler_channels[c].name);
+          debug_conn(3, conn, "audio channel %u is \"%s\".", c, resampler_channels[c].name);
       for (c = 0; c < 64; c++)
         if (output_channels[c].name != NULL)
-          debug(3, "output device channel %u is \"%s\".", c, output_channels[c].name);
+          debug_conn(3, conn, "output device channel %u is \"%s\".", c, output_channels[c].name);
 
       conn->output_channel_map_size =
           CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration);
@@ -949,7 +950,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
         if ((output_channels[cmi].name != NULL) && (strcmp(output_channels[cmi].name, "--") == 0)) {
           conn->output_channel_to_resampler_channel_map[cmi] = silent_channel_index;
           output_channels[cmi].allocated = 1;
-          debug(1, "output device channel %u (\"--\") will be silent.", cmi);
+          debug_conn(1, conn, "output device channel %u (\"--\") will be silent.", cmi);
         } else {
           int resampler_channel_index;
           int found = 0;
@@ -966,11 +967,13 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
               found = 1;
               if ((resampler_channels_found > 2) && (output_configuration_changed != 0)) {
                 if (output_channel_map_faulty != 0)
-                  debug(3, "%s -> %s/%u.", resampler_channels[resampler_channel_index].name,
-                        output_channels[cmi].name, cmi);
+                  debug_conn(3, conn, "%s -> %s/%u.",
+                             resampler_channels[resampler_channel_index].name,
+                             output_channels[cmi].name, cmi);
                 else
-                  debug(3, "%s -> %s/%u.", resampler_channels[resampler_channel_index].name,
-                        output_channels[cmi].name, cmi);
+                  debug_conn(3, conn, "%s -> %s/%u.",
+                             resampler_channels[resampler_channel_index].name,
+                             output_channels[cmi].name, cmi);
               }
             }
           }
@@ -982,12 +985,13 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
 
       for (cmi = 0; cmi < conn->output_channel_map_size; cmi++) {
         if (output_channels[cmi].allocated == 0)
-          debug(3, "output device channel %u (\"%s\") is unallocated.", cmi,
-                output_channels[cmi].name);
+          debug_conn(3, conn, "output device channel %u (\"%s\") is unallocated.", cmi,
+                     output_channels[cmi].name);
       }
       for (c = 0; c < 64; c++) {
         if ((resampler_channels[c].name != NULL) && (resampler_channels[c].allocated == 0))
-          debug(3, "audio channel %u (\"%s\") is unmapped.", c, resampler_channels[c].name);
+          debug_conn(3, conn, "audio channel %u (\"%s\") is unmapped.", c,
+                     resampler_channels[c].name);
       }
 
       c = 0; // for indexing through the unmapped resampler channels
@@ -999,11 +1003,11 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
               resampler_channels[c].allocated = 1;
               conn->output_channel_to_resampler_channel_map[cmi] = c;
               if (output_channel_map_faulty != 0)
-                debug(3, "%s -> %s/%u.", resampler_channels[c].name, output_channels[cmi].name,
-                      cmi);
+                debug_conn(3, conn, "%s -> %s/%u.", resampler_channels[c].name,
+                           output_channels[cmi].name, cmi);
               else
-                debug(3, "%s -> %s/%u.", resampler_channels[c].name, output_channels[cmi].name,
-                      cmi);
+                debug_conn(3, conn, "%s -> %s/%u.", resampler_channels[c].name,
+                           output_channels[cmi].name, cmi);
             } else {
               c++;
             }
@@ -1028,7 +1032,7 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
                     sizeof(channel_mapping_list) - 1 - strlen(channel_mapping_list));
           }
         }
-        debug(1, "Channel Mapping: |%s", channel_mapping_list);
+        debug_conn(1, conn, "Channel Mapping: |%s", channel_mapping_list);
       }
 
       for (c = 0; c < 64; c++) {
@@ -1045,17 +1049,17 @@ int setup_software_resampler(rtsp_conn_info *conn, ssrc_t ssrc) {
       int res = av_opt_get_int(swr, "out_sample_fmt", 0, &resampler_output_format);
       if (res == 0) {
         conn->resampler_output_bytes_per_sample = av_get_bytes_per_sample(resampler_output_format);
-        debug(3, "resampler output bytes per sample in swr: %d.",
-              conn->resampler_output_bytes_per_sample);
+        debug_conn(3, conn, "resampler output bytes per sample in swr: %d.",
+                   conn->resampler_output_bytes_per_sample);
       } else {
-        debug(1, "Error %d getting resampler output bytes per sample.", res);
+        debug_conn(1, conn, "Error %d getting resampler output bytes per sample.", res);
       }
     }
     conn->resampler_ssrc = ssrc;
 
     pthread_cleanup_pop(0); // successful exit -- don't deallocate the swr
   } else {
-    debug(1, "Error setting the configuration of the output backend.");
+    debug_conn(1, conn, "Error setting the configuration of the output backend.");
   }
   return response; // 0 if everything is okay
 }
@@ -1204,8 +1208,8 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
 
   int number_of_output_samples_expected = swr_get_out_samples(conn->swr, decoded_frame->nb_samples);
 
-  debug(4, "A maximum of %d output samples expected for %d input samples.",
-        number_of_output_samples_expected, decoded_frame->nb_samples);
+  debug_conn(4, conn, "A maximum of %d output samples expected for %d input samples.",
+             number_of_output_samples_expected, decoded_frame->nb_samples);
   // allocate enough space for the required number of output channels
   // and the number of samples decoded
   // the format is always S32
@@ -1215,11 +1219,12 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
   int samples_generated =
       swr_convert(conn->swr, &pcm_audio, number_of_output_samples_expected,
                   (const uint8_t **)decoded_frame->extended_data, decoded_frame->nb_samples);
-  debug(4, "conversion time for %u incoming samples: %.3f milliseconds.", decoded_frame->nb_samples,
-        (get_absolute_time_in_ns() - conversion_start_time) * 0.000001);
+  debug_conn(4, conn, "conversion time for %u incoming samples: %.3f milliseconds.",
+             decoded_frame->nb_samples,
+             (get_absolute_time_in_ns() - conversion_start_time) * 0.000001);
   if (samples_generated > 0) {
-    debug(4, "swr generated %d frames of %" PRId64 " channels.", samples_generated,
-          conn->resampler_output_channels);
+    debug_conn(4, conn, "swr generated %d frames of %" PRId64 " channels.", samples_generated,
+               conn->resampler_output_channels);
     // samples_generated will be different from
     // the number of samples input if the output rate is different from the input
     // now, allocate a buffer and transfer the audio into it.
@@ -1287,8 +1292,8 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
       }
     } break;
     default:
-      debug(1, "resampler output byte size of %u not handled.",
-            conn->resampler_output_bytes_per_sample);
+      debug_conn(1, conn, "resampler output byte size of %u not handled.",
+                 conn->resampler_output_bytes_per_sample);
       break;
     }
 
@@ -1297,7 +1302,8 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
     *decoded_audio_samples_count = samples_generated;
   } else {
     // samples_generated contains the negative of the error code
-    debug(1, "swr_convert error %d. No samples generated from this avframe", -samples_generated);
+    debug_conn(1, conn, "swr_convert error %d. No samples generated from this avframe",
+               -samples_generated);
     *decoded_audio = NULL;
     *decoded_audio_data_length = 0;
     *decoded_audio_samples_count = 0;
@@ -1331,14 +1337,15 @@ AVFrame *block_to_avframe(rtsp_conn_info *conn, uint8_t *incoming_data,
       if (ret == 0) {
         decoded_frame = av_frame_alloc();
         if (decoded_frame == NULL) {
-          debug(1, "Can't allocate an AVFrame!");
+          debug_conn(1, conn, "Can't allocate an AVFrame!");
         } else {
           ret = avcodec_receive_frame(conn->codec_context, decoded_frame);
 
           if (ret < 0) {
             av_frame_free(&decoded_frame);
             decoded_frame = NULL;
-            debug(1, "error %d during decoding. Data size: %zd", ret, incoming_data_length);
+            debug_conn(1, conn, "error %d during decoding. Data size: %zd", ret,
+                       incoming_data_length);
             /*
                       char *obf = malloc(incoming_data_length * 3);
                       char *obfp = obf;
@@ -1358,7 +1365,8 @@ AVFrame *block_to_avframe(rtsp_conn_info *conn, uint8_t *incoming_data,
           }
         }
       } else {
-        debug(1, "error %d during decoding. Gross data size: %zd", ret, incoming_data_length);
+        debug_conn(1, conn, "error %d during decoding. Gross data size: %zd", ret,
+                   incoming_data_length);
         /*
               char obf[128];
               char *obfp = obf;
@@ -1377,7 +1385,7 @@ AVFrame *block_to_avframe(rtsp_conn_info *conn, uint8_t *incoming_data,
       }
       pthread_cleanup_pop(1); // deallocate the AVPacket;
     } else {
-      debug(1, "Can't allocate an AVPacket!");
+      debug_conn(1, conn, "Can't allocate an AVPacket!");
     }
     pthread_setcancelstate(oldState, NULL);
   }
@@ -1389,10 +1397,10 @@ size_t avflush(rtsp_conn_info *conn) {
   if (conn->swr != NULL) {
 
     int number_of_output_samples_expected = swr_get_out_samples(conn->swr, 0);
-    debug(3, "avflush of %d samples.", number_of_output_samples_expected);
+    debug_conn(3, conn, "avflush of %d samples.", number_of_output_samples_expected);
     int ret = swr_init(conn->swr);
     if (ret)
-      debug(1, "error %d in swr_init().", ret);
+      debug_conn(1, conn, "error %d in swr_init().", ret);
     response = (size_t)number_of_output_samples_expected;
   }
   return response;
@@ -1580,11 +1588,11 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
     } else {
       int16_t after_ab_read_gap = seqno - conn->ab_read;
       if (after_ab_read_gap >= 0) { // older than expected but not too late
-        debug(3, "buffer %u is older than expected but not too late", seqno);
+        debug_conn(3, conn, "buffer %u is older than expected but not too late", seqno);
         conn->late_packets++;
         abuf = conn->audio_buffer + BUFIDX(seqno);
       } else { // too late.
-        debug(3, "buffer %u is too late", seqno);
+        debug_conn(3, conn, "buffer %u is too late", seqno);
         conn->too_late_packets++;
       }
     }
@@ -1592,10 +1600,11 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
   if (abuf) {
     if (free_audio_buffer_payload(abuf)) {
       if (seqno == abuf->sequence_number)
-        debug(3, "audio block %u received for a second (or more) time?", seqno);
+        debug_conn(3, conn, "audio block %u received for a second (or more) time?", seqno);
       else
-        debug(3, "audio block %u with prior sequence number %u  -- payload not freed until now!",
-              seqno, abuf->sequence_number);
+        debug_conn(3, conn,
+                   "audio block %u with prior sequence number %u  -- payload not freed until now!",
+                   seqno, abuf->sequence_number);
     }
     abuf->initialisation_time = time_now;
     abuf->resend_time = 0;
@@ -1650,7 +1659,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
           input_packets_used = unencrypted_packet_decode(conn, data_to_use, len, abuf->data);
           abuf->length = input_packets_used; // native decoders do not resample
         } else {
-          debug(1, "audio block not allocated!");
+          debug_conn(1, conn, "audio block not allocated!");
         }
       } else if (config.decoder_in_use == 1 << decoder_ffmpeg_alac) {
 #ifdef CONFIG_FFMPEG
@@ -1663,7 +1672,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
         if (mute && abuf->avframe) {
           // it's important to have already run it through the decoder before dropping it
           // especially if it an AAC decoder
-          debug(2, "ap1 muting frame %u.", actual_timestamp);
+          debug_conn(2, conn, "ap1 muting frame %u.", actual_timestamp);
           abuf->length = abuf->avframe->nb_samples;
           av_frame_free(&abuf->avframe);
           abuf->avframe = NULL;
@@ -1676,10 +1685,10 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
           debug_print_buffer(2, data, len);
         }
 #else
-        debug(1, "FFMPEG support has not been built into this version Shairport Sync!");
+        debug_conn(1, conn, "FFMPEG support has not been built into this version Shairport Sync!");
 #endif
       } else {
-        debug(1, "Unknown decoder!");
+        debug_conn(1, conn, "Unknown decoder!");
       }
 
       // may be used during decryption
@@ -1723,7 +1732,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
       }
       if (mute && abuf->avframe) {
         // it's important to have already run it through the decoder before dropping it
-        debug(2, "ap2 muting frame %u.", actual_timestamp);
+        debug_conn(2, conn, "ap2 muting frame %u.", actual_timestamp);
         abuf->length = abuf->avframe->nb_samples;
         av_frame_free(&abuf->avframe);
         abuf->avframe = NULL;
@@ -1741,7 +1750,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
       abuf->timestamp_gap = timestamp_gap;
       abuf->sequence_number = seqno;
 #else
-      debug(1, "FFMPEG support has not been included, so the packet is discarded.");
+      debug_conn(1, conn, "FFMPEG support has not been included, so the packet is discarded.");
       abuf->ready = 0;
       abuf->status = 1 << 1; // bad packet, discarded
       abuf->resend_request_number = 0;
@@ -1762,7 +1771,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
   */
   int rc = pthread_cond_signal(&conn->flowcontrol);
   if (rc)
-    debug(1, "Error signalling flowcontrol.");
+    debug_conn(1, conn, "Error signalling flowcontrol.");
 
   // resend checks
   {
@@ -1834,8 +1843,8 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
           check_buf->resend_time = time_now; // setting the time to now because we are
                                              // definitely going to take action
           check_buf->resend_request_number++;
-          debug(3, "Frame %d is missing with ab_read of %u and ab_write of %u.", x, conn->ab_read,
-                conn->ab_write);
+          debug_conn(3, conn, "Frame %d is missing with ab_read of %u and ab_write of %u.", x,
+                     conn->ab_read, conn->ab_write);
         }
         // if (too_late) {
         //   debug(1,"too late to get missing frame %u.", x);
@@ -1848,8 +1857,8 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
       if (((check_buf->ready) || (x == conn->ab_write)) && (missing_frame_run_count > 0)) {
         // send a resend request
         if (missing_frame_run_count > 1)
-          debug(3, "request resend of %d packets starting at seqno %u.", missing_frame_run_count,
-                start_of_missing_frame_run);
+          debug_conn(3, conn, "request resend of %d packets starting at seqno %u.",
+                     missing_frame_run_count, start_of_missing_frame_run);
         if (config.disable_resend_requests == 0) {
           // debug_mutex_unlock(&conn->ab_mutex, 3);
           rtp_request_resend(start_of_missing_frame_run, missing_frame_run_count, conn);
@@ -2155,7 +2164,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
       */
       if (config.output->is_running)
         if (config.output->is_running() != 0) { // if the back end isn't running for any reason
-          debug(2, "request flush because back end is not running");
+          debug_conn(2, conn, "request flush because back end is not running");
           pthread_mutex_lock(&conn->flush_mutex);
           conn->flush_requested = 1;
           conn->flush_rtp_timestamp = 0;
@@ -2170,7 +2179,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
 #endif
           if (config.output->flush) {
             config.output->flush(); // no cancellation points
-            debug(2, "flush request: flush output device.");
+            debug_conn(2, conn, "flush request: flush output device.");
           }
         }
         conn->flush_output_flushed = 1;
@@ -2181,7 +2190,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
       int drop_request = 0;
       if (conn->flush_requested == 1) {
         if (conn->flush_rtp_timestamp == 0) {
-          debug(1, "flush request: flush frame 0 -- flush assumed to be needed.");
+          debug_conn(1, conn, "flush request: flush frame 0 -- flush assumed to be needed.");
           flush_needed = 1;
           drop_request = 1;
         } else {
@@ -2210,12 +2219,12 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 if (offset_from_first_frame > 0) {
                   int32_t offset_to_last_frame = last_frame_in_buffer - conn->flush_rtp_timestamp;
                   if (offset_to_last_frame >= 0) {
-                    debug(2,
-                          "flush request: flush frame %u active -- buffer contains %u frames, from "
-                          "%u to %u.",
-                          conn->flush_rtp_timestamp,
-                          last_frame_in_buffer - first_frame_in_buffer + 1, first_frame_in_buffer,
-                          last_frame_in_buffer);
+                    debug_conn(2, conn,
+                               "flush request: flush frame %u active -- buffer contains %u frames, "
+                               "from %u to %u.",
+                               conn->flush_rtp_timestamp,
+                               last_frame_in_buffer - first_frame_in_buffer + 1,
+                               first_frame_in_buffer, last_frame_in_buffer);
 
                     // We need to drop all complete frames leading up to the frame containing
                     // the flush request frame.
@@ -2229,16 +2238,17 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                         offset_to_flush_frame =
                             conn->flush_rtp_timestamp - last_frame_in_current_packet;
                         if (offset_to_flush_frame > 0) {
-                          debug(2,
-                                "flush to %u request: flush buffer %u, from "
-                                "%u to %zu. ab_write is: %u.",
-                                conn->flush_rtp_timestamp, conn->ab_read, current_packet->timestamp,
-                                current_packet->timestamp + current_packet->length - 1,
-                                conn->ab_write);
+                          debug_conn(2, conn,
+                                     "flush to %u request: flush buffer %u, from %u to %zu. "
+                                     "ab_write is: %u.",
+                                     conn->flush_rtp_timestamp, conn->ab_read,
+                                     current_packet->timestamp,
+                                     current_packet->timestamp + current_packet->length - 1,
+                                     conn->ab_write);
                           conn->ab_read++;
                         }
                       } else {
-                        debug(1, "NULL current_packet");
+                        debug_conn(1, conn, "NULL current_packet");
                       }
                       pthread_testcancel(); // even if no packets are coming in...
                     } while ((current_packet == NULL) || (offset_to_flush_frame > 0));
@@ -2246,7 +2256,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                     int32_t frames_to_remove =
                         conn->flush_rtp_timestamp - current_packet->timestamp;
                     if (frames_to_remove > 0) {
-                      debug(2, "%u frames to remove from current buffer", frames_to_remove);
+                      debug_conn(2, conn, "%u frames to remove from current buffer",
+                                 frames_to_remove);
                       void *dest = (void *)current_packet->data;
                       void *source = dest + conn->input_bytes_per_frame * frames_to_remove;
                       size_t frames_remaining = (current_packet->length - frames_to_remove);
@@ -2254,8 +2265,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                       current_packet->timestamp = conn->flush_rtp_timestamp;
                       current_packet->length = frames_remaining;
                     }
-                    debug(
-                        2,
+                    debug_conn(
+                        2, conn,
                         "flush request: flush frame %u complete -- buffer contains %u frames, from "
                         "%u to %u -- flushed to %u in buffer %u, with %u frames remaining.",
                         conn->flush_rtp_timestamp, last_frame_in_buffer - first_frame_in_buffer + 1,
@@ -2264,43 +2275,39 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                     drop_request = 1;
                   } else {
                     if (conn->flush_rtp_timestamp == last_frame_in_buffer + 1) {
-                      debug(
-                          2,
-                          "flush request: flush frame %u completed -- buffer contained %u frames, "
-                          "from "
-                          "%u to %u",
-                          conn->flush_rtp_timestamp,
-                          last_frame_in_buffer - first_frame_in_buffer + 1, first_frame_in_buffer,
-                          last_frame_in_buffer);
+                      debug_conn(2, conn,
+                                 "flush request: flush frame %u completed -- buffer contained %u "
+                                 "frames, from %u to %u",
+                                 conn->flush_rtp_timestamp,
+                                 last_frame_in_buffer - first_frame_in_buffer + 1,
+                                 first_frame_in_buffer, last_frame_in_buffer);
                       drop_request = 1;
                     } else {
-                      debug(2,
-                            "flush request: flush frame %u pending -- buffer contains %u frames, "
-                            "from "
-                            "%u to %u",
-                            conn->flush_rtp_timestamp,
-                            last_frame_in_buffer - first_frame_in_buffer + 1, first_frame_in_buffer,
-                            last_frame_in_buffer);
+                      debug_conn(2, conn,
+                                 "flush request: flush frame %u pending -- buffer contains %u "
+                                 "frames, from %u to %u",
+                                 conn->flush_rtp_timestamp,
+                                 last_frame_in_buffer - first_frame_in_buffer + 1,
+                                 first_frame_in_buffer, last_frame_in_buffer);
                     }
                     flush_needed = 1;
                   }
                 } else {
-                  debug(2,
-                        "flush request: flush frame %u expired -- buffer contains %u frames, "
-                        "from %u "
-                        "to %u",
-                        conn->flush_rtp_timestamp, last_frame_in_buffer - first_frame_in_buffer + 1,
-                        first_frame_in_buffer, last_frame_in_buffer);
+                  debug_conn(2, conn,
+                             "flush request: flush frame %u expired -- buffer contains %u frames, "
+                             "from %u to %u",
+                             conn->flush_rtp_timestamp,
+                             last_frame_in_buffer - first_frame_in_buffer + 1,
+                             first_frame_in_buffer, last_frame_in_buffer);
                   drop_request = 1;
                 }
               }
             }
           } else {
-            debug(3,
-                  "flush request: flush frame %u  -- buffer not synced or empty: synced: %d, "
-                  "ab_read: "
-                  "%u, ab_write: %u",
-                  conn->flush_rtp_timestamp, conn->ab_synced, conn->ab_read, conn->ab_write);
+            debug_conn(3, conn,
+                       "flush request: flush frame %u  -- buffer not synced or empty: synced: %d, "
+                       "ab_read: %u, ab_write: %u",
+                       conn->flush_rtp_timestamp, conn->ab_synced, conn->ab_read, conn->ab_write);
             conn->flush_requested = 0; // remove the request
             // leave flush request pending and don't do a buffer flush, because there isn't one
           }
@@ -2310,7 +2317,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
 #ifdef CONFIG_METADATA
         reset_input_bitrate(conn);
 #endif
-        debug(2, "flush request: flush done.");
+        debug_conn(2, conn, "flush request: flush done.");
         ab_resync(conn); // no cancellation points
         conn->first_packet_timestamp = 0;
         conn->first_packet_time_to_play = 0;
@@ -2402,10 +2409,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
             uint64_t should_be_time;
             frame_to_local_time(curframe->timestamp, &should_be_time, conn);
             int64_t time_difference = should_be_time - get_absolute_time_in_ns();
-            debug(4, "Check packet from buffer %u, timestamp %u, %f seconds ahead.", conn->ab_read,
-                  curframe->timestamp, 0.000000001 * time_difference);
+            debug_conn(4, conn, "Check packet from buffer %u, timestamp %u, %f seconds ahead.",
+                       conn->ab_read, curframe->timestamp, 0.000000001 * time_difference);
           } else {
-            debug(3, "Check packet from buffer %u, empty.", conn->ab_read);
+            debug_conn(3, conn, "Check packet from buffer %u, empty.", conn->ab_read);
           }
 
           if ((conn->ab_read != conn->ab_write) &&
@@ -2441,21 +2448,21 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 // we need to set up the output device to correspond to
                 // the input format w.r.t. rate, depth and channels
                 // because we'll be sending silence before the first real frame.
-                debug(3, "reset loudness filters.");
+                debug_conn(3, conn, "reset loudness filters.");
                 loudness_reset();
 #ifdef CONFIG_FFMPEG
                 // Set up the output chain, including the software resampler.
-                debug(2, "set up the output chain to %s for FFmpeg.",
-                      get_ssrc_name(curframe->ssrc));
+                debug_conn(2, conn, "set up the output chain to %s for FFmpeg.",
+                           get_ssrc_name(curframe->ssrc));
                 setup_software_resampler(conn, curframe->ssrc);
                 conn->output_sample_ratio = 1; // it's always 1 if we're using FFmpeg
 #else
                 // here, in the non-FFmpeg decoder case, we have the first frame, so
                 // we should set up the output device now.
-                debug(3,
-                      "set up the output chain for the non-FFmpeg case with incoming audio at %u "
-                      "FPS.",
-                      conn->input_rate);
+                debug_conn(3, conn,
+                           "set up the output chain for the non-FFmpeg case with incoming audio at "
+                           "%u FPS.",
+                           conn->input_rate);
 
                 // ask the backend if it can give us its best choice for a non-ffmpeg configuration:
                 if (config.output->get_configuration) {
@@ -2474,7 +2481,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                 }
 
                 if (conn->input_rate == 0)
-                  debug(1, "input rate not set!");
+                  debug_conn(1, conn, "input rate not set!");
                 else
                   conn->output_sample_ratio =
                       RATE_FROM_ENCODED_FORMAT(config.current_output_configuration) /
@@ -2518,7 +2525,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                       "check your configuration and settings.");
                   break;
                 }
-                debug(3, "output bit depth is %u.", conn->output_bit_depth);
+                debug_conn(3, conn, "output bit depth is %u.", conn->output_bit_depth);
 
                 uint64_t should_be_time;
                 frame_to_local_time(conn->first_packet_timestamp, // this will go modulo 2^32
@@ -2554,8 +2561,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
 
                   if (fabs(0.000001 * change_in_should_be_time) >
                       0.001) // ignore this unless if's more than a microsecond
-                    debug(
-                        2,
+                    debug_conn(
+                        2, conn,
                         "Change in estimated first_packet_time: %f milliseconds for first_packet.",
                         0.000001 * change_in_should_be_time);
 
@@ -2564,15 +2571,16 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                   int64_t lead_time = conn->first_packet_time_to_play -
                                       get_absolute_time_in_ns(); // negative means late
                   if (lead_time < 0) {
-                    debug(2, "Gone past starting time for %u by %" PRId64 " nanoseconds.",
-                          conn->first_packet_timestamp, -lead_time);
+                    debug_conn(2, conn,
+                               "Gone past starting time for %u by %" PRId64 " nanoseconds.",
+                               conn->first_packet_timestamp, -lead_time);
                     conn->ab_buffering = 0;
                   } else {
                     // do some calculations
                     if ((config.audio_backend_silent_lead_in_time_auto == 1) ||
                         (lead_time <= (int64_t)(config.audio_backend_silent_lead_in_time *
                                                 (int64_t)1000000000))) {
-                      debug(3, "Lead time: %" PRId64 " nanoseconds.", lead_time);
+                      debug_conn(3, conn, "Lead time: %" PRId64 " nanoseconds.", lead_time);
                       int resp = 0;
                       dac_delay = 0;
                       if (output_device_has_been_primed != 0)
@@ -2585,11 +2593,11 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                             1000000000;
                         int64_t exact_frame_gap = gross_frame_gap - dac_delay;
 
-                        debug(4,
-                              "Exact frame gap: %" PRId64 ". DAC delay: %ld. Total: %" PRId64
-                              ". First packet timestamp: %u. ",
-                              exact_frame_gap, dac_delay, gross_frame_gap,
-                              conn->first_packet_timestamp);
+                        debug_conn(4, conn,
+                                   "Exact frame gap: %" PRId64 ". DAC delay: %ld. Total: %" PRId64
+                                   ". First packet timestamp: %u. ",
+                                   exact_frame_gap, dac_delay, gross_frame_gap,
+                                   conn->first_packet_timestamp);
                         // int64_t frames_needed_to_maintain_desired_buffer =
                         //     (int64_t)(config.audio_backend_buffer_desired_length *
                         //               config.current_output_configuration->rate) -
@@ -2606,7 +2614,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                         // if we are close to the end of buffering,
                         // just add the remaining silence needed and end buffering
                         if (exact_frame_gap < fs) {
-                          debug(3, "exact frame below fs of %" PRId64 " frames.", fs);
+                          debug_conn(3, conn, "exact frame below fs of %" PRId64 " frames.", fs);
                           fs = exact_frame_gap;
                           conn->ab_buffering = 0;
                         }
@@ -2618,7 +2626,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                               CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                               fs);
                           if (silence == NULL)
-                            debug(1, "Failed to allocate %" PRId64 " byte silence buffer.", fs);
+                            debug_conn(1, conn,
+                                       "Failed to allocate %" PRId64 " byte silence buffer.", fs);
                           else {
                             // generate frames of silence with dither if necessary
                             pthread_cleanup_push(malloc_cleanup, &silence);
@@ -2627,19 +2636,20 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                                 silence, fs, conn->enable_dither, conn->previous_random_number,
                                 config.current_output_configuration);
 
-                            debug(3, "Send %" PRId64 " frames of silence.", fs);
+                            debug_conn(3, conn, "Send %" PRId64 " frames of silence.", fs);
                             config.output->play(silence, fs, play_samples_are_untimed, 0, 0);
                             conn->total_frames_sent_to_play += fs;
-                            debug(3, "Sent %" PRId64 " frames of silence.", fs);
+                            debug_conn(3, conn, "Sent %" PRId64 " frames of silence.", fs);
                             pthread_cleanup_pop(1); // deallocate silence
                             output_device_has_been_primed = 1;
                           }
                         }
                       } else {
                         if ((resp == -EAGAIN) || (resp == -EIO) || (resp == -ENODEV)) {
-                          debug(2, "delay() information not (yet, hopefully!) available.");
+                          debug_conn(2, conn,
+                                     "delay() information not (yet, hopefully!) available.");
                         } else {
-                          debug(1, "delay() error %d: \"%s\".", -resp, strerror(-resp));
+                          debug_conn(1, conn, "delay() error %d: \"%s\".", -resp, strerror(-resp));
                         }
                         if (resp == sps_extra_code_output_stalled) {
                           if (config.unfixable_error_reported == 0) {
@@ -2652,7 +2662,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                             }
                           }
                         } else {
-                          debug(3, "Unexpected response to getting dac delay: %d.", resp);
+                          debug_conn(3, conn, "Unexpected response to getting dac delay: %d.",
+                                     resp);
                         }
                       }
                     }
@@ -2677,7 +2688,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                             FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                         CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) * fs);
                     if (silence == NULL)
-                      debug(1, "Failed to allocate %" PRId64 " frame silence buffer.", fs);
+                      debug_conn(1, conn, "Failed to allocate %" PRId64 " frame silence buffer.",
+                                 fs);
                     else {
                       // debug(1, "No delay function -- outputting %d frames of silence.", fs);
                       pthread_cleanup_push(malloc_cleanup, &silence);
@@ -2696,9 +2708,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
 #ifdef CONFIG_METADATA
               if (conn->ab_buffering == 0) {
                 if ((curframe) && (curframe->ready) && (curframe->timestamp))
-                  debug(3, "Current frame timestamp at \"resume\" is %u.", curframe->timestamp);
+                  debug_conn(3, conn, "Current frame timestamp at \"resume\" is %u.",
+                             curframe->timestamp);
                 else
-                  debug(1, "Current frame at \"resume\" is not known.");
+                  debug_conn(1, conn, "Current frame at \"resume\" is not known.");
 
                 send_ssnc_metadata('prsm', NULL, 0,
                                    0); // "resume", but don't wait if the queue is locked
@@ -2749,7 +2762,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
               if (l_delay >= 0)
                 current_buffer_delay = l_delay;
               else {
-                debug(2, "Underrun of %ld frames reported, but ignored.", l_delay);
+                debug_conn(2, conn, "Underrun of %ld frames reported, but ignored.", l_delay);
                 current_buffer_delay =
                     0; // could get a negative value if there was underrun, but ignore it.
               }
@@ -2779,12 +2792,12 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
 
             int64_t time_difference = get_absolute_time_in_ns() - time_to_play;
             if ((time_difference > 10000000000) || (time_difference < -10000000000)) {
-              debug(2,
-                    "crazy time interval of %f seconds between time now: 0x%" PRIx64
-                    " and time of packet: %" PRIx64 ".",
-                    0.000000001 * time_difference, get_absolute_time_in_ns(), time_to_play);
-              debug(2, "packet rtptime: %u, reference_timestamp: %u", curframe->timestamp,
-                    conn->anchor_rtptime);
+              debug_conn(2, conn,
+                         "crazy time interval of %f seconds between time now: 0x%" PRIx64
+                         " and time of packet: %" PRIx64 ".",
+                         0.000000001 * time_difference, get_absolute_time_in_ns(), time_to_play);
+              debug_conn(2, conn, "packet rtptime: %u, reference_timestamp: %u",
+                         curframe->timestamp, conn->anchor_rtptime);
 
               do_wait = 0; // let it go
             }
@@ -2831,8 +2844,8 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                                       &time_of_wakeup); // this is a pthread cancellation point
       if ((rc != 0) && (rc != ETIMEDOUT))
         // if (rc)
-        debug(3, "pthread_cond_timedwait returned error code %d.", rc);
-      // debug(1, "waited");
+        debug_conn(3, conn, "pthread_cond_timedwait returned error code %d.", rc);
+        // debug(1, "waited");
 #endif
 #ifdef COMPILE_FOR_OSX
       uint64_t sec = time_to_wait_for_wakeup_ns / 1000000000;
@@ -2882,19 +2895,19 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
     if (curframe) {
       if (conn->resampler_ssrc != curframe->ssrc) {
         if (conn->resampler_ssrc == SSRC_NONE) {
-          debug(2, "setting up software resampler for %s for the first time.",
-                get_ssrc_name(curframe->ssrc));
+          debug_conn(2, conn, "setting up software resampler for %s for the first time.",
+                     get_ssrc_name(curframe->ssrc));
         } else {
           debug_conn(2, conn, "queued audio buffers switching to \"%s\".",
                      get_ssrc_name(curframe->ssrc));
           clear_software_resampler(conn);
           // ask the backend if it can give us its best choice for an ffmpeg configuration:
         }
-        debug(3, "setup software resampler for %s", get_ssrc_name(curframe->ssrc));
+        debug_conn(3, conn, "setup software resampler for %s", get_ssrc_name(curframe->ssrc));
         if (curframe->ssrc != SSRC_NONE) {
           setup_software_resampler(conn, curframe->ssrc);
         } else {
-          debug(1, "attempt to setup_software_resampler for SSRC_NONE");
+          debug_conn(1, conn, "attempt to setup_software_resampler for SSRC_NONE");
         }
       }
       size_t number_of_output_frames;
@@ -2912,7 +2925,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
         // the number of frames of silence requested.
         int ret = swr_inject_silence(conn->swr, curframe->length); // hardwired, ugh!
         if (ret)
-          debug(1, "error %d", ret);
+          debug_conn(1, conn, "error %d", ret);
         // We need to get those frames of silence out of the resampler
         // so we'll pass in an empty AVFrame to flush them through
         int oldState;
@@ -2944,7 +2957,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                conn->first_packet_time_to_play);
       send_ssnc_metadata('pffr', buffer, strlen(buffer),
                          0); // "first frame received", but don't wait if the queue is locked
-      debug(3, "pffr: \"%s\"", buffer);
+      debug_conn(3, conn, "pffr: \"%s\"", buffer);
     } else {
       // otherwise, say a discontinuity occurred
       snprintf(buffer, sizeof(buffer), "%" PRIu32 "/%" PRId32 "", curframe->timestamp,
@@ -2952,7 +2965,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
       send_ssnc_metadata(
           'pdis', buffer, strlen(buffer),
           0); // "a discontinuity of this many frames", but don't wait if the queue is locked
-      debug(3, "pdis: \"%s\"", buffer);
+      debug_conn(3, conn, "pdis: \"%s\"", buffer);
     }
   }
 #endif
@@ -2965,10 +2978,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
     } else {
       conn->last_seqno_read++;
       if (curframe->sequence_number != conn->last_seqno_read) {
-        debug(1,
-              "Player: packets out of sequence: expected: %u, got: %u, with ab_read: %u "
-              "and ab_write: %u.",
-              conn->last_seqno_read, curframe->sequence_number, conn->ab_read, conn->ab_write);
+        debug_conn(1, conn,
+                   "Player: packets out of sequence: expected: %u, got: %u, with ab_read: %u and "
+                   "ab_write: %u.",
+                   conn->last_seqno_read, curframe->sequence_number, conn->ab_read, conn->ab_write);
         conn->last_seqno_read = curframe->sequence_number; // reset warning...
       }
     }
@@ -3002,7 +3015,7 @@ static int stuff_buffer_basic_32(int32_t *inptr, int length, sps_format_t l_outp
   if (length >= 3) {
     tstuff = stuff;
     if (tstuff)
-      debug(3, "stuff_buffer_basic_32 %+d.", tstuff);
+      debug_conn(3, conn, "stuff_buffer_basic_32 %+d.", tstuff);
     char *l_outptr = outptr;
     if (stuff > 1)
       stuff = 1;
@@ -3072,10 +3085,10 @@ static int stuff_buffer_vernier(int32_t *inptr, int length, sps_format_t l_outpu
   if (length >= 3) {
     tstuff = stuff;
     if ((stuff > INTERPOLATION_LIMIT) || (stuff < -INTERPOLATION_LIMIT) || (length < 100)) {
-      debug(2,
-            "Stuff argument %d to stuff_buffer_vernier of length %d must be from -%d to +%d and "
-            "length > 100.",
-            stuff, length, INTERPOLATION_LIMIT, INTERPOLATION_LIMIT);
+      debug_conn(2, conn,
+                 "Stuff argument %d to stuff_buffer_vernier of length %d must be from -%d to +%d "
+                 "and length > 100.",
+                 stuff, length, INTERPOLATION_LIMIT, INTERPOLATION_LIMIT);
       tstuff = 0; // if any of these conditions hold, don't stuff anything/
     }
 
@@ -3122,13 +3135,13 @@ static int stuff_buffer_vernier(int32_t *inptr, int length, sps_format_t l_outpu
           current_input_sample_index_low =
               current_input_sample_index_low * 100000; // 100000 for 5 decimal places
           current_input_sample_index_low = current_input_sample_index_low >> 32;
-          debug(1,
-                "Can't see how this could ever happen, but "
-                "current_input_sample_floor_index %" PRId64
-                " has just stepped outside the frame of %d samples, with stuff %d and "
-                "current_input_sample_index_fp at %" PRId64 ".%05" PRId64 ".",
-                current_input_sample_floor_index, length, stuff, current_input_sample_index_int,
-                current_input_sample_index_low);
+          debug_conn(
+              1, conn,
+              "Can't see how this could ever happen, but current_input_sample_floor_index %" PRId64
+              " has just stepped outside the frame of %d samples, with stuff %d and "
+              "current_input_sample_index_fp at %" PRId64 ".%05" PRId64 ".",
+              current_input_sample_floor_index, length, stuff, current_input_sample_index_int,
+              current_input_sample_index_low);
           current_input_sample_floor_index = length - 1; // hack
         }
 
@@ -3145,13 +3158,13 @@ static int stuff_buffer_vernier(int32_t *inptr, int length, sps_format_t l_outpu
             current_input_sample_index_low =
                 current_input_sample_index_low * 100000; // 100000 for 5 decimal places
             current_input_sample_index_low = current_input_sample_index_low >> 32;
-            debug(1,
-                  "Can't see how this could ever happen, but "
-                  "current_input_sample_ceil_index %" PRId64
-                  " has just stepped outside the frame of %d samples, with stuff %d and "
-                  "current_input_sample_index_fp at %" PRId64 ".%05" PRId64 ".",
-                  current_input_sample_floor_index, length, stuff, current_input_sample_index_int,
-                  current_input_sample_index_low);
+            debug_conn(
+                1, conn,
+                "Can't see how this could ever happen, but current_input_sample_ceil_index %" PRId64
+                " has just stepped outside the frame of %d samples, with stuff %d and "
+                "current_input_sample_index_fp at %" PRId64 ".%05" PRId64 ".",
+                current_input_sample_floor_index, length, stuff, current_input_sample_index_int,
+                current_input_sample_index_low);
           }
         }
 
@@ -3222,10 +3235,10 @@ int stuff_buffer_soxr_32(int32_t *inptr, int length, sps_format_t l_output_forma
   packets_processed++;
   int tstuff = stuff;
   if ((stuff > INTERPOLATION_LIMIT) || (stuff < -INTERPOLATION_LIMIT) || (length < 100)) {
-    debug(2,
-          "Stuff argument %d to stuff_buffer_soxr_32 of length %d must be from -%d to +%d and "
-          "length > 100.",
-          stuff, length, INTERPOLATION_LIMIT, INTERPOLATION_LIMIT);
+    debug_conn(2, conn,
+               "Stuff argument %d to stuff_buffer_soxr_32 of length %d must be from -%d to +%d and "
+               "length > 100.",
+               stuff, length, INTERPOLATION_LIMIT, INTERPOLATION_LIMIT);
     tstuff = 0; // if any of these conditions hold, don't stuff anything/
   }
 
@@ -3308,7 +3321,7 @@ int stuff_buffer_soxr_32(int32_t *inptr, int length, sps_format_t l_output_forma
       };
       free(scratchBuffer);
     } else {
-      debug(1, "Cannot allocate scratchbuffer");
+      debug_conn(1, conn, "Cannot allocate scratchbuffer");
     }
   } else { // the whole frame, if no stuffing
 
@@ -3325,12 +3338,12 @@ int stuff_buffer_soxr_32(int32_t *inptr, int length, sps_format_t l_output_forma
   }
 
   if ((packets_processed % 1250 == 0) && (stat_n > 0)) {
-    debug(4,
-          "soxr_oneshot execution time in nanoseconds: mean, standard deviation and max "
-          "for %" PRId32 " interpolations in the last "
-          "1250 packets. %10.6f, %10.6f, %10.6f.",
-          stat_n, stat_mean, stat_n <= 1 ? 0.0 : sqrtf(stat_M2 / (stat_n - 1)),
-          longest_soxr_execution_time);
+    debug_conn(
+        4, conn,
+        "soxr_oneshot execution time in nanoseconds: mean, standard deviation and max for %" PRId32
+        " interpolations in the last 1250 packets. %10.6f, %10.6f, %10.6f.",
+        stat_n, stat_mean, stat_n <= 1 ? 0.0 : sqrtf(stat_M2 / (stat_n - 1)),
+        longest_soxr_execution_time);
     stat_n = 0;
     stat_mean = 0.0;
     stat_M2 = 0.0;
@@ -3433,7 +3446,7 @@ void player_thread_cleanup_handler(void *arg) {
   if (config.output->stop) {
 #ifdef CONFIG_FFMPEG
     if ((config.decoder_in_use == 1 << decoder_ffmpeg_alac) && (avflush(conn) > 1))
-      debug(1, "ffmpeg flush at stop!");
+      debug_conn(1, conn, "ffmpeg flush at stop!");
 #endif
     debug_conn(2, conn, "player: stop the output backend.");
     config.output->stop();
@@ -3477,7 +3490,7 @@ void player_thread_cleanup_handler(void *arg) {
 
 #ifdef CONFIG_AIRPLAY_2
   if (conn->airplay_type == ap_2) {
-    debug(2, "Cancelling AP2 timing, control and audio threads...");
+    debug_conn(2, conn, "Cancelling AP2 timing, control and audio threads...");
     if (conn->airplay_stream_type == realtime_stream) {
       debug_conn(2, conn, "Delete Realtime Audio Stream thread");
       pthread_cancel(conn->rtp_realtime_audio_thread);
@@ -3495,25 +3508,25 @@ void player_thread_cleanup_handler(void *arg) {
 
     rtp_ap2_control_receiver_stop(conn);
   } else {
-    debug(2, "Cancelling AP1-compatible timing, control and audio threads...");
+    debug_conn(2, conn, "Cancelling AP1-compatible timing, control and audio threads...");
 #else
-  debug(2, "Cancelling AP1 timing, control and audio threads...");
+  debug_conn(2, conn, "Cancelling AP1 timing, control and audio threads...");
 #endif
-    debug(4, "Cancel timing thread.");
+    debug_conn(4, conn, "Cancel timing thread.");
     pthread_cancel(conn->rtp_timing_thread);
-    debug(4, "Join timing thread.");
+    debug_conn(4, conn, "Join timing thread.");
     pthread_join(conn->rtp_timing_thread, NULL);
-    debug(4, "Timing thread terminated.");
-    debug(4, "Cancel control thread.");
+    debug_conn(4, conn, "Timing thread terminated.");
+    debug_conn(4, conn, "Cancel control thread.");
     pthread_cancel(conn->rtp_control_thread);
-    debug(4, "Join control thread.");
+    debug_conn(4, conn, "Join control thread.");
     pthread_join(conn->rtp_control_thread, NULL);
-    debug(4, "Control thread terminated.");
-    debug(4, "Cancel audio thread.");
+    debug_conn(4, conn, "Control thread terminated.");
+    debug_conn(4, conn, "Cancel audio thread.");
     pthread_cancel(conn->rtp_audio_thread);
-    debug(4, "Join audio thread.");
+    debug_conn(4, conn, "Join audio thread.");
     pthread_join(conn->rtp_audio_thread, NULL);
-    debug(4, "Audio thread terminated.");
+    debug_conn(4, conn, "Audio thread terminated.");
 
 #ifdef CONFIG_AIRPLAY_2
   }
@@ -3724,7 +3737,7 @@ void *player_thread_func(void *arg) {
   // remember, the output device may never have been initialised prior to this call
 #ifdef CONFIG_FFMPEG
   if (avflush(conn) > 1)
-    debug(1, "ffmpeg flush at start!");
+    debug_conn(1, conn, "ffmpeg flush at start!");
 #endif
 
   conn->first_packet_timestamp = 0;
@@ -3816,10 +3829,10 @@ void *player_thread_func(void *arg) {
   // suggested volume.
 
   double initial_volume = suggested_volume(conn);
-  debug(2, "Set initial volume to %.6f.", initial_volume);
+  debug_conn(2, conn, "Set initial volume to %.6f.", initial_volume);
   player_volume(initial_volume, conn); // will contain a cancellation point if asked to wait
 
-  debug(2, "Play begin");
+  debug_conn(2, conn, "Play begin");
 
 #ifdef CONFIG_FFMPEG
   int64_t frames_previously_retained_in_the_resampler = 0;
@@ -3846,11 +3859,11 @@ void *player_thread_func(void *arg) {
          (conn->input_effective_bit_depth > conn->output_bit_depth)) ||
         (config.playback_mode == ST_mono)) {
       if (conn->enable_dither == 0)
-        debug(2, "enabling dither");
+        debug_conn(2, conn, "enabling dither");
       conn->enable_dither = 1;
     } else {
       if (conn->enable_dither != 0)
-        debug(2, "disabling dither");
+        debug_conn(2, conn, "disabling dither");
       conn->enable_dither = 0;
     }
 
@@ -3886,11 +3899,12 @@ void *player_thread_func(void *arg) {
           conn->play_number_after_flush++;
 
           if (inframe->timestamp == 0) {
-            debug(2,
-                  "Player has supplied a silent frame, (possibly frame %u) for play number %" PRId64 ", "
-                  "status 0x%X after %u resend requests.",
-                  conn->last_seqno_read + 1, play_number, inframe->status,
-                  inframe->resend_request_number);
+            debug_conn(
+                2, conn,
+                "Player has supplied a silent frame, (possibly frame %u) for play number %" PRId64
+                ", status 0x%X after %u resend requests.",
+                conn->last_seqno_read + 1, play_number, inframe->status,
+                inframe->resend_request_number);
             conn->last_seqno_read++; // manage the packet out of sequence minder
 
             void *silence =
@@ -3899,7 +3913,7 @@ void *player_thread_func(void *arg) {
                        CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                        conn->frames_per_packet);
             if (silence == NULL) {
-              debug(1, "Failed to allocate memory for a silent frame silence buffer.");
+              debug_conn(1, conn, "Failed to allocate memory for a silent frame silence buffer.");
             } else {
               // the player may change the contents of the buffer, so it has to be zeroed each
               // time; might as well malloc and free it locally
@@ -3917,7 +3931,7 @@ void *player_thread_func(void *arg) {
             // we need an intermediate "transition" buffer
 
             if (conn->tbuf != NULL) {
-              debug(1, "conn->tbuf not free'd");
+              debug_conn(1, conn, "conn->tbuf not free'd");
               free(conn->tbuf);
             }
             conn->tbuf =
@@ -4185,7 +4199,7 @@ void *player_thread_func(void *arg) {
               double corrections_ppm = 0.0;
               double insertions_plus_deletions_ppm = 0.0;
               if (number_of_statistics == 0) {
-                debug(1, "number_of_statistics is zero!");
+                debug_conn(1, conn, "number_of_statistics is zero!");
               } else {
                 average_sync_error =
                     (1000.0 * tsum_of_sync_errors) /
@@ -4197,7 +4211,7 @@ void *player_thread_func(void *arg) {
                   insertions_plus_deletions_ppm =
                       (1000000.0 * tsum_of_insertions_and_deletions) / tsum_of_frames;
                 } else {
-                  debug(3, "tsum_of_frames: %zu.", tsum_of_frames);
+                  debug_conn(3, conn, "tsum_of_frames: %zu.", tsum_of_frames);
                 }
               }
               if (config.statistics_requested) {
@@ -4371,7 +4385,7 @@ void *player_thread_func(void *arg) {
                 if (l_delay >= 0)
                   current_delay = l_delay;
                 else {
-                  debug(2, "Underrun of %ld frames reported, but ignored.", l_delay);
+                  debug_conn(2, conn, "Underrun of %ld frames reported, but ignored.", l_delay);
                   current_delay =
                       0; // could get a negative value if there was underrun, but ignore it.
                 }
@@ -4404,7 +4418,7 @@ void *player_thread_func(void *arg) {
                       (resp != -ENODEV)) // delay and not-there errors can be reported if the
                                          // device is (hopefully temporarily) busy or unavailable
                                          // Note: ENODATA (a better fit) is not availabe in FreeBSD.
-                    debug(1, "Delay error %d when checking running latency.", resp);
+                    debug_conn(1, conn, "Delay error %d when checking running latency.", resp);
                 }
               }
               // debug(1, "resp is %d, delay is %ld.", resp, l_delay);
@@ -4453,10 +4467,11 @@ void *player_thread_func(void *arg) {
               output_buffer_delay_time =
                   output_buffer_delay_time /
                   RATE_FROM_ENCODED_FORMAT(config.current_output_configuration);
-              debug(4,
-                    "current_delay: %" PRId64 ", output_buffer_delay_time: %.3f, output rate: %u.",
-                    current_delay, output_buffer_delay_time * 0.000000001,
-                    RATE_FROM_ENCODED_FORMAT(config.current_output_configuration));
+              debug_conn(4, conn,
+                         "current_delay: %" PRId64
+                         ", output_buffer_delay_time: %.3f, output rate: %u.",
+                         current_delay, output_buffer_delay_time * 0.000000001,
+                         RATE_FROM_ENCODED_FORMAT(config.current_output_configuration));
 
 #ifdef CONFIG_METADATA_HUB
               // calculate the effect of for the output queue size
@@ -4509,17 +4524,17 @@ void *player_thread_func(void *arg) {
 
                 if (skipping_frames_at_start_of_play != 0) {
                   if (sync_error <= 0) {
-                    debug(3,
-                          "cancel skipping at start of play -- skip estimate was: %" PRId32
-                          ", but sync_error is now: %" PRId64 ".",
-                          frames_to_skip, sync_error);
+                    debug_conn(3, conn,
+                               "cancel skipping at start of play -- skip estimate was: %" PRId32
+                               ", but sync_error is now: %" PRId64 ".",
+                               frames_to_skip, sync_error);
                     frames_to_skip = 0;
                     skipping_frames_at_start_of_play = 0;
                   } else if (frames_to_skip != sync_error) {
-                    debug(3,
-                          "updating skipping at start of play count from: %" PRId32 " to: %" PRId64
-                          ".",
-                          frames_to_skip, sync_error);
+                    debug_conn(3, conn,
+                               "updating skipping at start of play count from: %" PRId32
+                               " to: %" PRId64 ".",
+                               frames_to_skip, sync_error);
                     frames_to_skip = sync_error;
                   }
                 }
@@ -4540,12 +4555,13 @@ void *player_thread_func(void *arg) {
                   int64_t gap_to_fix = sync_error; // this is what we look at normally
 
                   if (conn->first_packet_timestamp == inframe->timestamp) {
-                    debug(3, "first frame: %u, sync_error %" PRId64 " frames.", inframe->timestamp,
-                          sync_error);
+                    debug_conn(3, conn, "first frame: %u, sync_error %" PRId64 " frames.",
+                               inframe->timestamp, sync_error);
                     skipping_frames_at_start_of_play = 1;
                   } else {
-                    debug(3, "timestamp_gap: %d on frame %u, sync_error %" PRId64 " frames.",
-                          inframe->timestamp_gap, inframe->timestamp, sync_error);
+                    debug_conn(3, conn,
+                               "timestamp_gap: %d on frame %u, sync_error %" PRId64 " frames.",
+                               inframe->timestamp_gap, inframe->timestamp, sync_error);
                     if (inframe->timestamp_gap < 0) {
                       gap_to_fix = -inframe->timestamp_gap; // this is frames at the input rate
                       int64_t gap_to_fix_ns = (gap_to_fix * 1000000000) / conn->input_rate;
@@ -4553,10 +4569,10 @@ void *player_thread_func(void *arg) {
                                                         config.current_output_configuration) +
                                     1000000000 / 2) /
                                    1000000000; // this is frames at the output rate
-                      debug(4,
-                            "gap_to_fix: %u frames at input rate, %" PRId64
-                            " frames at output rate.",
-                            -inframe->timestamp_gap, gap_to_fix);
+                      debug_conn(4, conn,
+                                 "gap_to_fix: %u frames at input rate, %" PRId64
+                                 " frames at output rate.",
+                                 -inframe->timestamp_gap, gap_to_fix);
                       // debug(3, "due to timstamp gap of %d frames, skip %" PRId64 " output
                       // frames.", inframe->timestamp_gap, gap_to_fix);
                     }
@@ -4577,7 +4593,7 @@ void *player_thread_func(void *arg) {
                             FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                         CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) * gap);
                     if (silence == NULL) {
-                      debug(1, "Failed to allocate memory for a silent gap.");
+                      debug_conn(1, conn, "Failed to allocate memory for a silent gap.");
                     } else {
                       // the player may change the contents of the buffer, so it has to be zeroed
                       // each time; might as well malloc and free it locally
@@ -4675,38 +4691,39 @@ void *player_thread_func(void *arg) {
                       amount_to_stuff = -1 * (inbuflength / 350);
                       if (amount_to_stuff == 0)
                         amount_to_stuff = -1;
-                      debug(4, "drop a frame, inbuflength is %d, amount_to_stuff is %d.",
-                            inbuflength, amount_to_stuff);
+                      debug_conn(4, conn, "drop a frame, inbuflength is %d, amount_to_stuff is %d.",
+                                 inbuflength, amount_to_stuff);
                     } else if (centered_sync_error_ns < (-tolerance_ns)) {
                       amount_to_stuff = +1 * (inbuflength / 350);
                       if (amount_to_stuff == 0)
                         amount_to_stuff = 1;
-                      debug(4, "add a frame, inbuflength is %d, amount_to_stuff is %d.",
-                            inbuflength, amount_to_stuff);
+                      debug_conn(4, conn, "add a frame, inbuflength is %d, amount_to_stuff is %d.",
+                                 inbuflength, amount_to_stuff);
                     } else {
-                      debug(4,
-                            "error is within tolerance: centered_sync_error_ns: %" PRId64
-                            ", tolerance_ns: %" PRId64 " ns.",
-                            centered_sync_error_ns, tolerance_ns);
+                      debug_conn(4, conn,
+                                 "error is within tolerance: centered_sync_error_ns: %" PRId64
+                                 ", tolerance_ns: %" PRId64 " ns.",
+                                 centered_sync_error_ns, tolerance_ns);
                     }
                   }
                 }
               }
 
               if (amount_to_stuff)
-                debug(4,
-                      //                          "stuff: %+d, sync_error: %+5.3f milliseconds.",
-                      //                          amount_to_stuff, sync_error * 1000);
-                      "stuff: %+d, sync_errors actual: %+5.3f milliseconds, bufferlength: %d, "
-                      "sync window : %+5.3f "
-                      "milliseconds, prior second highest: %+5.3f milliseconds, prior second "
-                      "lowest: %+5.3f "
-                      "milliseconds.",
-                      amount_to_stuff, sync_error_ns * 0.000001, inbuflength,
-                      (sync_samples_second_highest_error - sync_samples_second_lowest_error) *
-                          0.000001,
-                      sync_samples_second_highest_error * 0.000001,
-                      sync_samples_second_lowest_error * 0.000001);
+                debug_conn(
+                    4, conn,
+                    //                          "stuff: %+d, sync_error: %+5.3f milliseconds.",
+                    //                          amount_to_stuff, sync_error * 1000);
+                    "stuff: %+d, sync_errors actual: %+5.3f milliseconds, bufferlength: %d, "
+                    "sync window : %+5.3f "
+                    "milliseconds, prior second highest: %+5.3f milliseconds, prior second "
+                    "lowest: %+5.3f "
+                    "milliseconds.",
+                    amount_to_stuff, sync_error_ns * 0.000001, inbuflength,
+                    (sync_samples_second_highest_error - sync_samples_second_lowest_error) *
+                        0.000001,
+                    sync_samples_second_highest_error * 0.000001,
+                    sync_samples_second_lowest_error * 0.000001);
 
               // now, deal with sync errors and anomalies
 
@@ -4724,28 +4741,30 @@ void *player_thread_func(void *arg) {
               }
 
               if (sync_error_out_of_bounds != 0) {
-                debug(2,
-                      "sync error for frame %" PRIu32
-                      " out of bounds on %d successive occasions. Error is %.3f milliseconds -- "
-                      "resync requested (%u, %" PRId64 ", %" PRId64 ").",
-                      inframe->timestamp, sync_error_out_of_bounds, centered_sync_error_time * 1000,
-                      conn->sync_samples_count, sync_samples_highest_error,
-                      sync_samples_lowest_error);
+                debug_conn(2, conn,
+                           "sync error for frame %" PRIu32
+                           " out of bounds on %d successive occasions. Error is %.3f milliseconds "
+                           "-- resync requested (%u, %" PRId64 ", %" PRId64 ").",
+                           inframe->timestamp, sync_error_out_of_bounds,
+                           centered_sync_error_time * 1000, conn->sync_samples_count,
+                           sync_samples_highest_error, sync_samples_lowest_error);
 
                 if (centered_sync_error_time < 0) {
                   request_resync = 1; // ask for a resync
                 } else {
                   int16_t occ = conn->ab_write - conn->ab_read;
-                  debug(2,
-                        "drop late packet, timestamp: %u,  late by: %.3f ms, packets remaining in "
-                        "the buffer: %u.",
-                        inframe->timestamp, centered_sync_error_time * 1000, occ);
+                  debug_conn(2, conn,
+                             "drop late packet, timestamp: %u,  late by: %.3f ms, packets "
+                             "remaining in the buffer: %u.",
+                             inframe->timestamp, centered_sync_error_time * 1000, occ);
                   unsigned int s;
                   for (s = 0; s < conn->sync_samples_count; s++) {
-                    debug(4, "sample: %u, value: %.3f ms", s, sync_samples[s] * 0.000001);
+                    debug_conn(4, conn, "sample: %u, value: %.3f ms", s,
+                               sync_samples[s] * 0.000001);
                   }
-                  debug(4, "sync_history_length: %u, samples_count: %u, sample_index: %u",
-                        SYNC_HISTORY_LENGTH, conn->sync_samples_count, last_sample_index);
+                  debug_conn(4, conn,
+                             "sync_history_length: %u, samples_count: %u, sample_index: %u",
+                             SYNC_HISTORY_LENGTH, conn->sync_samples_count, last_sample_index);
                 }
                 sync_error_out_of_bounds = 0;
                 // conn->sync_samples_index = 0;
@@ -4811,8 +4830,8 @@ void *player_thread_func(void *arg) {
                       current_convolver_maximum_length_in_seconds =
                           config.convolution_max_length_in_seconds;
                       config.convolution_ir_files_updated = 0;
-                      debug(3, "looking for a %u/%u finite impulse response file.",
-                            current_convolver_rate, current_convolver_channels);
+                      debug_conn(3, conn, "looking for a %u/%u finite impulse response file.",
+                                 current_convolver_rate, current_convolver_channels);
                       char *convolver_file_found = NULL;
                       unsigned int ir = 0;
                       while ((ir < config.convolution_ir_file_count) &&
@@ -4829,8 +4848,8 @@ void *player_thread_func(void *arg) {
                       // if no luck, try for a single-channel IR file
                       if (convolver_file_found == NULL) {
                         ir = 0;
-                        debug(3, "looking for a %u/1 finite impulse response file.",
-                              current_convolver_rate);
+                        debug_conn(3, conn, "looking for a %u/1 finite impulse response file.",
+                                   current_convolver_rate);
                         while ((ir < config.convolution_ir_file_count) &&
                                (convolver_file_found == NULL)) {
                           if ((config.convolution_ir_files[ir].samplerate ==
@@ -4842,17 +4861,17 @@ void *player_thread_func(void *arg) {
                           }
                         }
                         if (convolver_file_found != NULL) {
-                          debug(1,
-                                "The %u/1 finite impulse response file \"%s\" will be used for "
-                                "convolution.",
-                                current_convolver_rate, convolver_file_found);
+                          debug_conn(1, conn,
+                                     "The %u/1 finite impulse response file \"%s\" will be used "
+                                     "for convolution.",
+                                     current_convolver_rate, convolver_file_found);
                         }
                       } else {
-                        debug(1,
-                              "The %u/%u finite impulse response file \"%s\" will be used for "
-                              "convolution.",
-                              current_convolver_rate, current_convolver_channels,
-                              convolver_file_found);
+                        debug_conn(1, conn,
+                                   "The %u/%u finite impulse response file \"%s\" will be used for "
+                                   "convolution.",
+                                   current_convolver_rate, current_convolver_channels,
+                                   convolver_file_found);
                       }
                       if (convolver_file_found != NULL) {
                         // we have an apparently suitable convolution ir file, so lets initialise
@@ -4863,19 +4882,19 @@ void *player_thread_func(void *arg) {
                                            1024); // power of 2 suggested for the block length
                         convolver_wait_for_all();
                         if ((convolver_is_valid == 0) && (convolver_error_notified == 0)) {
-                          debug(1,
-                                "can not initialise a %u/%u convolver from the \"%s\" finite "
-                                "impulse response file.",
-                                current_convolver_rate, current_convolver_channels,
-                                convolver_file_found);
+                          debug_conn(1, conn,
+                                     "can not initialise a %u/%u convolver from the \"%s\" finite "
+                                     "impulse response file.",
+                                     current_convolver_rate, current_convolver_channels,
+                                     convolver_file_found);
                           convolver_error_notified = 1;
                         }
                       } else if (convolver_error_notified == 0) {
-                        debug(1,
-                              "Convolution is disabled because a suitable %u/%u or %u/1 finite "
-                              "impulse response file can not be found.",
-                              current_convolver_rate, current_convolver_channels,
-                              current_convolver_rate);
+                        debug_conn(1, conn,
+                                   "Convolution is disabled because a suitable %u/%u or %u/1 "
+                                   "finite impulse response file can not be found.",
+                                   current_convolver_rate, current_convolver_channels,
+                                   current_convolver_rate);
                         convolver_error_notified = 1;
                       }
                     }
@@ -4943,8 +4962,9 @@ void *player_thread_func(void *arg) {
                      ((config.soxr_delay_index == 0) || // soxr processing time unknown
                       (config.soxr_delay_index > config.soxr_delay_threshold) // too slow
                       ))) {
-                  debug(3, "current_delay: %" PRIu64 ", dac buffer queue minimum length: %f.",
-                        current_delay, t);
+                  debug_conn(3, conn,
+                             "current_delay: %" PRIu64 ", dac buffer queue minimum length: %f.",
+                             current_delay, t);
 #endif
                   if (config.packet_stuffing == ST_basic)
                     play_samples = stuff_buffer_basic_32(
@@ -4968,10 +4988,10 @@ void *player_thread_func(void *arg) {
 #endif
 
                 if (conn->outbuf == NULL)
-                  debug(1, "NULL outbuf to play -- skipping it.");
+                  debug_conn(1, conn, "NULL outbuf to play -- skipping it.");
                 else {
                   if (play_samples == 0)
-                    debug(2, "nothing to play.");
+                    debug_conn(2, conn, "nothing to play.");
                   else {
                     if (conn->software_mute_enabled) {
                       generate_zero_frames(conn->outbuf, play_samples, conn->enable_dither,
@@ -4992,7 +5012,7 @@ void *player_thread_func(void *arg) {
                       conn->total_frames_sent_to_play += play_samples;
                     } else {
                       if (frames_to_skip > (unsigned int)play_samples) {
-                        debug(3, "skipping a packet of %u frames.", play_samples);
+                        debug_conn(3, conn, "skipping a packet of %u frames.", play_samples);
                         debug_print_buffer(
                             4, conn->outbuf,
                             play_samples *
@@ -5026,9 +5046,9 @@ void *player_thread_func(void *arg) {
                                             starting_point_time);
                         conn->total_frames_sent_to_play += (play_samples - frames_to_skip);
 
-
-                        debug(4, "skipping the first %u frames in a packet of %u frames.",
-                              frames_to_skip, play_samples);
+                        debug_conn(4, conn,
+                                   "skipping the first %u frames in a packet of %u frames.",
+                                   frames_to_skip, play_samples);
 
                         debug_print_buffer(4, conn->outbuf, bytes_to_skip);
 
@@ -5084,7 +5104,7 @@ void *player_thread_func(void *arg) {
                     FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration), conn->outbuf,
                     0, conn->enable_dither, conn);
               if (conn->outbuf == NULL)
-                debug(1, "NULL outbuf to play -- skipping it.");
+                debug_conn(1, conn, "NULL outbuf to play -- skipping it.");
               else {
                 if (conn->software_mute_enabled) {
                   generate_zero_frames(conn->outbuf, play_samples, conn->enable_dither,
@@ -5095,7 +5115,7 @@ void *player_thread_func(void *arg) {
                 int sample_type = play_samples_are_timed;
                 if (frame_to_local_time(inframe->timestamp, &should_be_time, conn) != 0)
                   sample_type = play_samples_are_untimed; // we don't know when to play it
-                debug(3, "play frame %u.", inframe->timestamp);
+                debug_conn(3, conn, "play frame %u.", inframe->timestamp);
                 config.output->play(conn->outbuf, play_samples, sample_type, inframe->timestamp,
                                     should_be_time);
                 frames_played += play_samples;
@@ -5166,14 +5186,14 @@ void *player_thread_func(void *arg) {
         inframe->timestamp_gap = 0;
 
       } else {
-        debug(1, "audio block sequence number %u, ready status: %u with no data!",
-              inframe->sequence_number, inframe->ready);
+        debug_conn(1, conn, "audio block sequence number %u, ready status: %u with no data!",
+                   inframe->sequence_number, inframe->ready);
       }
       free_audio_buffer_payload(inframe);
     }
   }
 
-  debug(1, "\"Normal\" player thread exist will never happen.");
+  debug_conn(1, conn, "\"Normal\" player thread exist will never happen.");
   pthread_cleanup_pop(1); // pop the cleanup handler
                           //  debug(1, "This should never be called either.");
                           //  pthread_cleanup_pop(1); // pop the initial cleanup handler
@@ -5291,16 +5311,16 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
     // only mute if you're not ignoring the volume control
     if (config.ignore_volume_control == 0) {
       if ((config.output->mute) && (config.output->mute(1) == 0))
-        debug(2,
-              "player_volume_without_notification: volume mode is %d, airplay_volume is %f, "
-              "hardware mute is enabled.",
-              volume_mode, airplay_volume);
+        debug_conn(2, conn,
+                   "player_volume_without_notification: volume mode is %d, airplay_volume is %f, "
+                   "hardware mute is enabled.",
+                   volume_mode, airplay_volume);
       else {
         conn->software_mute_enabled = 1;
-        debug(2,
-              "player_volume_without_notification: volume mode is %d, airplay_volume is %f, "
-              "software mute is enabled.",
-              volume_mode, airplay_volume);
+        debug_conn(2, conn,
+                   "player_volume_without_notification: volume mode is %d, airplay_volume is %f, "
+                   "software mute is enabled.",
+                   volume_mode, airplay_volume);
       }
     }
     uint8_t vol_mode_both = (volume_mode == vol_both) ? 1 : 0;
@@ -5324,7 +5344,7 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       min_db = 0;
       break;
     default:
-      debug(1, "player_volume_without_notification: error: not in a volume mode");
+      debug_conn(1, conn, "player_volume_without_notification: error: not in a volume mode");
       break;
     }
     double scaled_attenuation = max_db;
@@ -5339,7 +5359,8 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
         scaled_attenuation =
             dasl_tapered_vol2attn(airplay_volume, max_db, min_db); // no cancellation points
       else
-        debug(1, "player_volume_without_notification: unrecognised volume control profile");
+        debug_conn(1, conn,
+                   "player_volume_without_notification: unrecognised volume control profile");
     }
     // so here we have the scaled attenuation. If it's for hw or sw only, it's straightforward.
     double hardware_attenuation = 0.0;
@@ -5383,7 +5404,7 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       }
       break;
     default:
-      debug(1, "player_volume_without_notification: error: not in a volume mode");
+      debug_conn(1, conn, "player_volume_without_notification: error: not in a volume mode");
       break;
     }
 
@@ -5399,11 +5420,14 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       double temp_fix_volume = 65536.0 * pow(10, software_attenuation / 2000);
 
       if (config.ignore_volume_control == 0)
-        debug(4, "Software attenuation set to %f, i.e %f out of 65,536, for airplay volume of %f",
-              software_attenuation, temp_fix_volume, airplay_volume);
+        debug_conn(4, conn,
+                   "Software attenuation set to %f, i.e %f out of 65,536, for airplay volume of %f",
+                   software_attenuation, temp_fix_volume, airplay_volume);
       else
-        debug(3, "Software attenuation set to %f, i.e %f out of 65,536. Volume control is ignored.",
-              software_attenuation, temp_fix_volume);
+        debug_conn(
+            3, conn,
+            "Software attenuation set to %f, i.e %f out of 65,536. Volume control is ignored.",
+            software_attenuation, temp_fix_volume);
 
       conn->fix_volume = temp_fix_volume;
     }
@@ -5411,8 +5435,8 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       debug_conn(4, conn, "AirPlay Volume set to %.3f, Output Level set to: %.2f dB.",
                  airplay_volume, scaled_attenuation / 100.0);
     else
-      debug(3, "AirPlay Volume set to %.3f, Output Level set to: %.2f dB. NULL conn.",
-            airplay_volume, scaled_attenuation / 100.0);
+      debug_conn(3, conn, "AirPlay Volume set to %.3f, Output Level set to: %.2f dB. NULL conn.",
+                 airplay_volume, scaled_attenuation / 100.0);
 
     if (config.logOutputLevel) {
       inform("Output Level set to: %.2f dB.", scaled_attenuation / 100.0);
@@ -5426,11 +5450,11 @@ void player_volume_without_notification(double airplay_volume, rtsp_conn_info *c
       config.output->mute(0);
     conn->software_mute_enabled = 0;
 
-    debug(4,
-          "player_volume_without_notification: volume mode is %d, airplay volume is %.2f, "
-          "software_attenuation dB: %.2f, hardware_attenuation dB: %.2f, muting "
-          "is disabled.",
-          volume_mode, airplay_volume, software_attenuation / 100.0, hardware_attenuation / 100.0);
+    debug_conn(4, conn,
+               "player_volume_without_notification: volume mode is %d, airplay volume is %.2f, "
+               "software_attenuation dB: %.2f, hardware_attenuation dB: %.2f, muting is disabled.",
+               volume_mode, airplay_volume, software_attenuation / 100.0,
+               hardware_attenuation / 100.0);
   }
   pthread_mutex_unlock(&conn->volume_control_mutex);
 }
@@ -5442,7 +5466,7 @@ void player_volume(double airplay_volume, rtsp_conn_info *conn) {
 
 void do_flush(uint32_t timestamp, rtsp_conn_info *conn) {
 
-  debug(3, "do_flush: flush to %u.", timestamp);
+  debug_conn(3, conn, "do_flush: flush to %u.", timestamp);
   pthread_mutex_lock(&conn->flush_mutex);
   conn->flush_requested = 1;
   conn->flush_rtp_timestamp = timestamp; // flush all packets up to, but not including, this one.
@@ -5454,7 +5478,7 @@ void do_flush(uint32_t timestamp, rtsp_conn_info *conn) {
 }
 
 void player_flush(uint32_t timestamp, rtsp_conn_info *conn) {
-  debug(3, "player_flush");
+  debug_conn(3, conn, "player_flush");
   do_flush(timestamp, conn);
 #ifdef CONFIG_CONVOLUTION
   convolver_clear_state();
@@ -5534,10 +5558,10 @@ int player_stop(rtsp_conn_info *conn) {
   pthread_mutex_lock_and_cleanup_push(&conn->player_create_delete_mutex);
   pthread_t *pt = conn->player_thread;
   if (pt) {
-    debug(3, "player_thread cancel...");
+    debug_conn(3, conn, "player_thread cancel...");
     conn->player_thread = NULL; // cleared _before_ cancelling of thread
     pthread_cancel(*pt);
-    debug(3, "player_thread join...");
+    debug_conn(3, conn, "player_thread join...");
     if (pthread_join(*pt, NULL) == -1) {
       char errorstring[1024];
       strerror_r(errno, (char *)errorstring, sizeof(errorstring));

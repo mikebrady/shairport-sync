@@ -344,7 +344,7 @@ void decodeAndLogPlist(int level, plist_t plist_to_log) {
 #endif
 
 // Returns a short description of a connection for use in debug() messages, e.g.
-//   Connection 12 (PTP, awaiting stream setup, "Mike's iPhone")
+//   Connection 12 (PTP, non-stream setup complete, "Mike's iPhone")
 // It gives the connection number, the type of the connection (PTP, NTP, RC, Classic or Unknown),
 // the connection's setup state and, if they are known, the name of the client or, failing that,
 // the client's IP address.
@@ -444,7 +444,7 @@ static const char *build_connection_description(rtsp_conn_info *conn) {
     state = "awaiting initialisation";
     break;
   case connection_setup_awaiting_stream_setup:
-    state = "awaiting stream setup";
+    state = "non-stream setup complete";
     break;
   case connection_setup_awaiting_stream_teardown:
     state = "stream setup complete";

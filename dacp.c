@@ -28,6 +28,7 @@
 
 #include "dacp.h"
 #include "common.h"
+#include "utilities/rtsp_message_utilities.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -444,8 +445,8 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
     dacp_server.connection_family = conn->connection_ip_family;
     dacp_server.scope_id = conn->self_scope_id;
     strncpy(dacp_server.ip_string, conn->client_ip_string, INET6_ADDRSTRLEN);
-    debug(2, "set_dacp_server_information set IP to \"%s\" and DACP id to \"%s\".",
-          dacp_server.ip_string, dacp_server.dacp_id);
+    debug_conn(2, conn, "set_dacp_server_information set IP to \"%s\" and DACP id to \"%s\".",
+               dacp_server.ip_string, dacp_server.dacp_id);
 
     /*
 
@@ -467,7 +468,7 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
       if (metadata_store.client_ip)
         free(metadata_store.client_ip);
       metadata_store.client_ip = xstrndup(conn->client_ip_string, INET6_ADDRSTRLEN);
-      debug(3, "MH Client IP set to: \"%s\"", metadata_store.client_ip);
+      debug_conn(3, conn, "MH Client IP set to: \"%s\"", metadata_store.client_ip);
       ch = 1;
     }
     metadata_hub_modify_epilog(ch);
@@ -490,7 +491,8 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
   else
     dacp_server.active_remote_id = NULL;
 
-  debug(3, "set_dacp_server_information set active-remote id to %s.", dacp_server.active_remote_id);
+  debug_conn(3, conn, "set_dacp_server_information set active-remote id to %s.",
+             dacp_server.active_remote_id);
   pthread_cond_signal(&dacp_server_information_cv);
   pthread_mutex_unlock(&dacp_server_information_lock);
 }

@@ -22,7 +22,7 @@ char *copy_ap2_client_name(rtsp_conn_info *conn, char *buf, size_t buf_size);
 // debug() with the connection's description in front of the message, e.g.
 //   debug_conn(2, conn, "RTSP closed by client.");
 // gives
-//   Connection 3 (AP2, awaiting stream setup, "Kitchen iPhone"): RTSP closed by client.
+//   Connection 3 (AP2, non-stream setup complete, "Kitchen iPhone"): RTSP closed by client.
 // The description is only generated if the level is high enough for the message to be output.
 // conn may be NULL (it is described as "Connection (none)").
 void _debug_conn(const char *filename, const int linenumber, int level, rtsp_conn_info *conn,
