@@ -272,7 +272,14 @@ void *rtp_buffered_audio_processor(void *arg) {
             conn->ap2_audio_buffer_minimum_size = bytes_remaining_in_buffer;
           // debug(1, "buffered audio packet of size %u received.", nread);
   
-          if (nread > 0) {
+          // A block is a 12-byte header, the encrypted audio, a 16-byte authentication tag and an
+          // 8-byte nonce, so anything shorter than 36 bytes can't be an audio block. It comes from
+          // the network, so check it before the header, the nonce and the ciphertext length are
+          // worked out from its length.
+          if ((nread > 0) && (nread < 36)) {
+            debug_conn(1, conn, "an audio block of %zd bytes is too short to be valid -- ignored.",
+                       nread);
+          } else if (nread > 0) {
             // got the block
             blocks_read++;                  // note, this doesn't mean they are valid audio blocks
   

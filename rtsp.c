@@ -220,6 +220,21 @@ void cancel_all_RTSP_threads(airplay_stream_c stream_category, int except_this_o
   pthread_mutex_unlock(&conns_lock);
 }
 
+// The most RTSP connections that will be kept at once. Each one has a thread and some buffers, and
+// there is no limit to the number a client can ask for. A home may have several senders, each with
+// a few connections, so this is generous. The number is a guess.
+#define MAX_RTSP_CONNECTIONS 64
+
+static int live_connection_count(void) {
+  int count = 0;
+  pthread_mutex_lock(&conns_lock);
+  for (int i = 0; i < nconns; i++)
+    if (conns[i] != NULL)
+      count++;
+  pthread_mutex_unlock(&conns_lock);
+  return count;
+}
+
 int old_connection_count = -1;
 
 void cleanup_threads(void) {
@@ -2004,6 +2019,18 @@ void handle_fp_setup(__attribute__((unused)) rtsp_conn_info *conn, rtsp_message 
   // debug(1, "Version: %02x, mode: %02x, type: %02x, seq: %02x", req->content[version_pos],
   //       req->content[mode_pos], req->content[type_pos], req->content[seq_pos]);
 
+  // The request comes from an unauthenticated client, and the code below reads bytes at fixed
+  // positions (up to mode_pos) and, for the third message, the last setup2_suffix_len bytes. Make
+  // sure that content is there to be read: a real FairPlay setup message is 16 bytes (the first
+  // two) or 164 bytes (the third).
+  if ((req->content == NULL) || (req->contentlength < 16) ||
+      ((req->content[seq_pos] == setup2_message_seq) &&
+       (req->contentlength < (unsigned int)setup2_suffix_len))) {
+    debug_conn(1, conn, "FP setup message is too short (%u bytes).", req->contentlength);
+    resp->respcode = 400; // Bad Request
+    return;
+  }
+
   if (req->content[version_pos] != 3 || req->content[type_pos] != setup_message_type) {
     debug_conn(1, conn, "Unsupported FP version.");
   }
@@ -2521,6 +2548,17 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
   pthread_cleanup_pop(1);
 }
 
+// A client can make SETUP fail by using up ports or threads, so a failure is answered with an
+// error and the connection is closed. It must not end the program. The label setup_exit is at the
+// end of handle_setup_2.
+#define SETUP_FAILED(...)                                                                          \
+  do {                                                                                             \
+    debug_conn(1, conn, __VA_ARGS__);                                                              \
+    resp->respcode = 500; /* Internal Server Error */                                              \
+    conn->stop = 1;       /* close the connection; its cleanup releases what was set up */         \
+    goto setup_exit;                                                                               \
+  } while (0)
+
 void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   int err;
 
@@ -2697,17 +2735,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
                                               conn->self_ip_string, conn->self_scope_id,
                                               &conn->local_event_port, &conn->event_socket);
-              if (lerr) {
-                die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an "
-                    "event "
-                    "port",
-                    conn->connection_number, lerr);
-              }
+              if (lerr)
+                SETUP_FAILED("SETUP: Error %d: could not find a TCP port to use as an event port.",
+                             lerr);
 
               // ensure socket is open before telling client!
               if (listen(conn->event_socket, 128) != 0)
-                die("SETUP on Connection %d: could not listen on the event port: error %d.",
-                    conn->connection_number, errno);
+                SETUP_FAILED("SETUP: could not listen on the event port: error %d.", errno);
 
               debug_conn(2, conn, "TCP PTP event port opened: %u.", conn->local_event_port);
 
@@ -2717,13 +2751,17 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
               conn->ap2_event_receiver_exited = 0;
               conn->rtp_event_thread = malloc(sizeof(pthread_t));
               if (conn->rtp_event_thread == NULL)
-                die("Couldn't allocate space for pthread_t");
+                SETUP_FAILED("SETUP: couldn't allocate space for pthread_t.");
   
               // Put the new event port information in the response...
               if (named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver,
                                        (void *)conn, "ap2_ptp_evt_%d",
-                                       conn->connection_number) != 0)
-                die("could not create the ap2_event_receiver thread.");
+                                       conn->connection_number) != 0) {
+                // no thread exists, so don't let the cleanup try to cancel and join one
+                free(conn->rtp_event_thread);
+                conn->rtp_event_thread = NULL;
+                SETUP_FAILED("SETUP: could not create the ap2_event_receiver thread.");
+              }
               plist_dict_set_item(setupResponsePlist, "eventPort",
                                   plist_new_uint(conn->local_event_port));
               plist_dict_set_item(setupResponsePlist, "timingPort", plist_new_uint(0)); // dummy
@@ -2792,16 +2830,14 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
                                             conn->self_ip_string, conn->self_scope_id,
                                             &conn->local_event_port, &conn->event_socket);
-            if (lerr) {
-              die("SETUP on Connection %d: Error %d: could not find a TCP port to use as an event "
-                  "port",
-                  conn->connection_number, lerr);
-            }
+            if (lerr)
+              SETUP_FAILED("SETUP (RC): Error %d: could not find a TCP port to use as an event "
+                           "port.",
+                           lerr);
 
             // ensure socket is open before telling client
             if (listen(conn->event_socket, 128) != 0)
-              die("SETUP on Connection %d (RC): could not listen on the event port: error %d.",
-                  conn->connection_number, errno);
+              SETUP_FAILED("SETUP (RC): could not listen on the event port: error %d.", errno);
 
             debug_conn(2, conn, "SETUP (RC): TCP Remote Control event port opened: %u.",
                        conn->local_event_port);
@@ -2811,10 +2847,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             conn->ap2_event_receiver_exited = 0;
             conn->rtp_event_thread = malloc(sizeof(pthread_t));
             if (conn->rtp_event_thread == NULL)
-              die("Couldn't allocate space for pthread_t");
+              SETUP_FAILED("SETUP (RC): couldn't allocate space for pthread_t.");
             if (named_pthread_create(conn->rtp_event_thread, NULL, &ap2_event_receiver,
-                                     (void *)conn, "ap2_rc_evt_%d", conn->connection_number) != 0)
-              die("could not create the ap2_event_receiver thread.");
+                                     (void *)conn, "ap2_rc_evt_%d", conn->connection_number) != 0) {
+              free(conn->rtp_event_thread);
+              conn->rtp_event_thread = NULL;
+              SETUP_FAILED("SETUP (RC): could not create the ap2_event_receiver thread.");
+            }
             plist_dict_set_item(setupResponsePlist, "eventPort",
                                 plist_new_uint(conn->local_event_port));
             debug_conn(2, conn, "SETUP: RemoteControl Only eventPort %u.", conn->local_event_port);
@@ -2874,7 +2913,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
         if (has_play_lock) {
           if (ptp_shm_interface_open() !=
               0) // it should be open already, but just in case it isn't...
-            die("Can not access the NQPTP service. Has it stopped running?");
+            SETUP_FAILED("SETUP: can not access the NQPTP service. Has it stopped running?");
   
           set_client_as_ptp_clock(conn);
           ptp_send_control_message_string(
@@ -2883,12 +2922,20 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     
           plist_t streams_array = plist_new_array(); // to hold the ports and stuff
           plist_t stream0dict = plist_new_dict();
+#define SETUP_STREAMS_FAILED(...)                                                                  \
+  do {                                                                                             \
+    plist_free(stream0dict);                                                                       \
+    plist_free(streams_array);                                                                     \
+    SETUP_FAILED(__VA_ARGS__);                                                                     \
+  } while (0)
     
           // get the session key -- it must have one
     
           plist_t item = plist_dict_get_item(stream0, "shk"); // session key
           uint64_t item_value = 0;
           if (item != NULL) {
+            free(conn->session_key); // there may be one from an earlier SETUP
+            conn->session_key = NULL;
             plist_get_data_val(item, (char **)&conn->session_key,
                                &item_value); // item_value is the session key length (?)
             debug_conn(4, conn, "session_key length is %" PRIu64 ".", item_value);
@@ -2941,14 +2988,17 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
                                      conn->self_scope_id, &conn->local_ap2_control_port,
                                      &conn->ap2_control_socket);
-          if (err) {
-            die("Error %d: could not find a UDP port to use as an ap2_control port", err);
-          }
+          if (err)
+            SETUP_STREAMS_FAILED("SETUP: Error %d: could not find a UDP port to use as an "
+                                 "ap2_control port.",
+                                 err);
           debug_conn(2, conn, "UDP control port opened: %u.", conn->local_ap2_control_port);
 
           if (named_pthread_create(&conn->rtp_ap2_control_thread, NULL, &rtp_ap2_control_receiver,
-                                   (void *)conn, "ap2_cn_%d", conn->connection_number) != 0)
-            die("could not create the rtp_ap2_control_receiver thread.");
+                                   (void *)conn, "ap2_cn_%d", conn->connection_number) != 0) {
+            safe_socket_close(&conn->ap2_control_socket); // no thread exists to close it
+            SETUP_STREAMS_FAILED("SETUP: could not create the rtp_ap2_control_receiver thread.");
+          }
           conn->rtp_ap2_control_thread_started = 1;
     
           // get the DACP-ID and Active Remote for remote control stuff
@@ -3025,16 +3075,20 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             err = bind_socket_and_port(SOCK_DGRAM, conn->connection_ip_family, conn->self_ip_string,
                                        conn->self_scope_id, &conn->local_realtime_audio_port,
                                        &conn->realtime_audio_socket);
-            if (err) {
-              die("Error %d: could not find a UDP port to use as a realtime_audio port", err);
-            }
+            if (err)
+              SETUP_STREAMS_FAILED("SETUP: Error %d: could not find a UDP port to use as a "
+                                   "realtime_audio port.",
+                                   err);
             debug_conn(2, conn, "UDP realtime audio port opened: %u.",
                        conn->local_realtime_audio_port);
 
             if (named_pthread_create(&conn->rtp_realtime_audio_thread, NULL,
                                      &rtp_realtime_audio_receiver, (void *)conn, "ap2_ra_%d",
-                                     conn->connection_number) != 0)
-              die("could not create the rtp_realtime_audio_receiver thread.");
+                                     conn->connection_number) != 0) {
+              safe_socket_close(&conn->realtime_audio_socket); // no thread exists to close it
+              SETUP_STREAMS_FAILED("SETUP: could not create the rtp_realtime_audio_receiver "
+                                   "thread.");
+            }
             plist_dict_set_item(stream0dict, "type", plist_new_uint(96));
             plist_dict_set_item(stream0dict, "dataPort",
                                 plist_new_uint(conn->local_realtime_audio_port));
@@ -3064,16 +3118,17 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             err = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family, conn->self_ip_string,
                                        conn->self_scope_id, &conn->local_buffered_audio_port,
                                        &conn->buffered_audio_socket);
-            if (err) {
-              die("SETUP on Connection %d: Error %d: could not find a TCP port to use as a "
-                  "buffered_audio port",
-                  conn->connection_number, err);
-            }
+            if (err)
+              SETUP_STREAMS_FAILED("SETUP: Error %d: could not find a TCP port to use as a "
+                                   "buffered_audio port.",
+                                   err);
 
             // ensure it's open before telling the client
-            if (listen(conn->buffered_audio_socket, 128) != 0)
-              die("SETUP on Connection %d: could not listen on the buffered audio port: error %d.",
-                  conn->connection_number, errno);
+            if (listen(conn->buffered_audio_socket, 128) != 0) {
+              safe_socket_close(&conn->buffered_audio_socket);
+              SETUP_STREAMS_FAILED("SETUP: could not listen on the buffered audio port: error %d.",
+                                   errno);
+            }
 
             debug_conn(2, conn, "TCP Buffered Audio port opened: %u.",
                        conn->local_buffered_audio_port);
@@ -3084,8 +3139,11 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
 
             if (named_pthread_create_with_priority(&conn->rtp_buffered_audio_thread, 2,
                                                    &rtp_buffered_audio_processor, (void *)conn,
-                                                   "ap2_ba_%d", conn->connection_number) != 0)
-              die("could not create the rtp_buffered_audio_processor thread.");
+                                                   "ap2_ba_%d", conn->connection_number) != 0) {
+              safe_socket_close(&conn->buffered_audio_socket); // no thread exists to close it
+              SETUP_STREAMS_FAILED("SETUP: could not create the rtp_buffered_audio_processor "
+                                   "thread.");
+            }
 
             plist_dict_set_item(stream0dict, "type", plist_new_uint(103));
             plist_dict_set_item(stream0dict, "dataPort",
@@ -3112,6 +3170,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     
           plist_array_append_item(streams_array, stream0dict);
           plist_dict_set_item(setupResponsePlist, "streams", streams_array);
+#undef SETUP_STREAMS_FAILED
     
           // since the GID from the client has been acquired, update the airplay service records.
           debug_conn(2, conn, "SETUP mdns_update_service_records.");
@@ -3143,6 +3202,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
           if (dict != NULL) {
             // get the seed that becomes the suffix for the salt
             seed_item = plist_dict_get_item(dict, "seed"); // session key
+            // The data channel's cipher is made from the shared secret that pair-setup produced.
+            // A connection that has not done pair-setup has none.
+            if ((seed_item != NULL) && (conn->pair_setup_result == NULL)) {
+              debug_conn(1, conn, "SETUP (RC): no pair-setup result, so no data channel cipher.");
+              seed_item = NULL;
+            }
             uint64_t seed = 0;
             if (seed_item != NULL) {
               plist_get_uint_val(seed_item, &seed);
@@ -3160,16 +3225,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                 int lerr = bind_socket_and_port(SOCK_STREAM, conn->connection_ip_family,
                                                 conn->self_ip_string, conn->self_scope_id,
                                                 &conn->local_data_port, &conn->data_socket);
-                if (lerr) {
-                  die("SETUP on Connection %d (RC): Error %d: could not find a TCP port to use as a "
-                      "data "
-                      "port",
-                      conn->connection_number, lerr);
-                }
+                if (lerr)
+                  SETUP_FAILED("SETUP (RC): Error %d: could not find a TCP port to use as a data "
+                               "port.",
+                               lerr);
                 // open port for listening before telling the client about it!
                 if (listen(conn->data_socket, 128) != 0)
-                  die("SETUP on Connection %d (RC): could not listen on the data port: error %d.",
-                      conn->connection_number, errno);
+                  SETUP_FAILED("SETUP (RC): could not listen on the data port: error %d.", errno);
 
                 debug_conn(2, conn, "SETUP (RC): TCP Remote Control data port opened: %u.",
                            conn->local_data_port);
@@ -3214,13 +3276,15 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     } 
   }
 
+setup_exit:
   if (resp->respcode == 200) {
     if (msg_set_plist_content(conn, resp, setupResponsePlist) != 0)
       resp->respcode = 500;
-    plist_free(setupResponsePlist);
   }
+  plist_free(setupResponsePlist); // free it whatever the outcome; it was only freed on success
   plist_free(messagePlist);
 }
+#undef SETUP_FAILED
 #endif
 
 void handle_setup(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
@@ -3895,6 +3959,23 @@ static struct method_handler {
                        {NULL, NULL}};
 #endif
 
+#ifdef CONFIG_AIRPLAY_2
+// In AirPlay 2, a connection that has not completed pairing (so has no control cipher) is only
+// allowed to make the requests that are needed to get paired, plus OPTIONS and ANNOUNCE. (ANNOUNCE
+// starts a Classic AirPlay session, which has its own, password-based, authorisation.) Everything
+// else, SETUP in particular, must come over the encrypted channel that pair-setup creates.
+static int ap2_request_allowed_without_pairing(const rtsp_message *req) {
+  if ((strcmp(req->method, "OPTIONS") == 0) || (strcmp(req->method, "ANNOUNCE") == 0))
+    return 1;
+  if (strcmp(req->method, "GET") == 0)
+    return strcmp(req->path, "/info") == 0;
+  if (strcmp(req->method, "POST") == 0)
+    return (strcmp(req->path, "/pair-setup") == 0) || (strcmp(req->path, "/pair-verify") == 0) ||
+           (strcmp(req->path, "/fp-setup") == 0) || (strcmp(req->path, "/pair-pin-start") == 0);
+  return 0;
+}
+#endif
+
 static void apple_challenge(int lfd, rtsp_message *req, rtsp_message *resp) {
   char *hdr = msg_get_header(req, "Apple-Challenge");
   if (!hdr)
@@ -4241,6 +4322,12 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     }
     conn->ap2_event_receiver_exited = 0;
     debug_conn(3, conn, "event thread deleted.");
+    // The event and data ports' listening sockets belong to the connection and nothing else closes
+    // them, so each connection used to leave one or two file descriptors open for good.
+    if (conn->event_socket > 0)
+      safe_socket_close(&conn->event_socket);
+    if (conn->data_socket > 0)
+      safe_socket_close(&conn->data_socket);
 #endif
 
     debug_conn(3, conn, "terminating  -- closing timing, control and audio sockets...");
@@ -4434,16 +4521,41 @@ static void *rtsp_conversation_thread_func(void *pconn) {
       // mode either because the build is for classic AirPlay only or, if the build is for AirPlay
       // 2, we happen to be running in classic AirPlay compatibility mode
 
-      if ((conn->authorized == 1) ||
+      // Classic AirPlay needs its password check. In an AirPlay 2 build, a connection starts out
+      // as AirPlay 2 and becomes Classic AirPlay when it sends an ANNOUNCE, so the ANNOUNCE itself
+      // must be authorised; if it weren't, the connection would be treated as "authorized" from its
+      // first message and the password would never be asked for.
 #ifdef CONFIG_AIRPLAY_2
-          (conn->airplay_type != ap_1) ||
+      int classic_authorisation_needed =
+          (conn->airplay_type == ap_1) || (strcmp(req->method, "ANNOUNCE") == 0);
+#else
+      int classic_authorisation_needed = 1;
 #endif
+      if ((classic_authorisation_needed == 0) || (conn->authorized == 1) ||
           (rtsp_classic_airplay_auth(&conn->auth_nonce, req, resp) == 0)) {
-        conn->authorized = 1; // it must have been classic airplay and authorized or didn't need a
-                              // password, or not classic AirPlay at all
+        if (classic_authorisation_needed)
+          conn->authorized = 1; // classic airplay, and authorized or no password needed
+#ifdef CONFIG_AIRPLAY_2
+        // A connection that is still AirPlay 2 and has not set up encryption by pairing may only
+        // make the requests that are needed to pair.
+        int pairing_missing = ((conn->airplay_type == ap_2) &&
+                               (conn->ap2_pairing_context.control_cipher_bundle.cipher_ctx == NULL) &&
+                               (ap2_request_allowed_without_pairing(req) == 0));
+        if (pairing_missing) {
+          debug_conn(1, conn, "refusing \"%s %s\" on a connection that has not been paired.",
+                     req->method, req->path);
+          resp->respcode = 470; // Connection Authorization Required
+        }
+#endif
         struct method_handler *mh;
         int method_selected = 0;
         for (mh = method_handlers; mh->method; mh++) {
+#ifdef CONFIG_AIRPLAY_2
+          if (pairing_missing) {
+            method_selected = 1; // it's recognised, but not allowed
+            break;
+          }
+#endif
           if (!strcmp(mh->method, req->method)) {
             method_selected = 1;
 #ifdef CONFIG_AIRPLAY_2
@@ -4723,8 +4835,18 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
 
       // this means that the OPTIONS string we send before getting an ANNOUNCE is for AirPlay 2
 #ifdef CONFIG_AIRPLAY_2
-      conn->airplay_type = ap_2;  // changed if an ANNOUNCE is received
-      conn->timing_type = ts_ptp; // changed if an ANNOUNCE is received
+      if (config.service_type != APST_airplay2) {
+        // This AirPlay 2 build is providing only the Classic AirPlay service (e.g. NQPTP is not
+        // available), so every connection is Classic AirPlay from the start. That way the password
+        // check applies to every request, starting with the OPTIONS, as it does in a Classic
+        // AirPlay build. Otherwise the client is never challenged before its ANNOUNCE.
+        conn->airplay_type = ap_1;
+        conn->timing_type = ts_ntp;
+        conn->airplay_stream_category = classic_airplay_stream;
+      } else {
+        conn->airplay_type = ap_2;  // changed if an ANNOUNCE is received
+        conn->timing_type = ts_ptp; // changed if an ANNOUNCE is received
+      }
 #else
       conn->airplay_stream_category =
           classic_airplay_stream; // really just used for debug messages in Classic AirPlay builds
@@ -4743,6 +4865,10 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         safe_socket_close(&conn->fd);
 #endif
 
+      } else if (live_connection_count() >= MAX_RTSP_CONNECTIONS) {
+        warn("Connection %d: too many connections (%d) -- this one is refused.",
+             conn->connection_number, MAX_RTSP_CONNECTIONS);
+        safe_socket_close(&conn->fd);
       } else {
         size_of_reply = sizeof(SOCKADDR);
         if (getsockname(conn->fd, (struct sockaddr *)&conn->local, &size_of_reply) == 0) {
@@ -4865,11 +4991,16 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
                                    "rtsp_conn_%d",
                                    conn->connection_number); // also acts as a memory barrier
         if (ret) {
+          // Running out of threads is something a client can cause by opening many connections,
+          // so refuse this connection rather than terminating the program.
           char errorstring[1024];
           strerror_r(ret, (char *)errorstring, sizeof(errorstring));
-          die("Connection %d: cannot create an RTSP conversation thread. Error %d: \"%s\".",
-              conn->connection_number, ret, (char *)errorstring);
-        }
+          warn("Connection %d: cannot create an RTSP conversation thread. Error %d: \"%s\". The "
+               "connection is refused.",
+               conn->connection_number, ret, (char *)errorstring);
+          safe_socket_close(&conn->fd);
+          // release_conn is still 1, so the connection's memory is released below
+        } else {
 
 #ifndef CONFIG_AIRPLAY_2
         // in Classic AirPlay, if session interruption is not allowed, then (by getting here) we
@@ -4889,6 +5020,7 @@ void *rtsp_listen_loop(__attribute((unused)) void *arg) {
         conn->running = 1; // this must happen before the thread is tracked
         track_thread(conn);
         release_conn = 0; // successfully initialised
+        }
       }
       pthread_cleanup_pop(release_conn); // release the conn malloc if any kind of error
     } while (1);
