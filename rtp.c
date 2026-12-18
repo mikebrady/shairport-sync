@@ -1671,7 +1671,10 @@ int32_t decipher_player_put_packet(uint8_t *ciphered_audio_alt, ssize_t nread,
           nonce,
           conn->session_key); // *k
       if (response != 0) {
-        debug_conn(3, conn, "Error decrypting an audio packet.");
+        // A packet that fails authentication was not made by the sender: it must not reach the
+        // player, where it would take the place of a real block and could move the buffer pointers.
+        debug_conn(2, conn, "Error decrypting an audio packet -- dropped.");
+        return -1;
       }
       // now pass it in to the regular processing chain
 
