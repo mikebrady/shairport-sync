@@ -1,3 +1,20 @@
+Version 5.8.3-dev-26-g69e74143
+==
+**Bug Fixes**
+* Fixed a bug that was causing a session to stop without warning. The fix was to remove an overly-strict TCP timeout check on the event channel and rely on the RTSP/Control channel timeout to detect when a source disappears without warning. Thanks to [crschm](https://github.com/crschm) for a [detailed bug report](https://github.com/mikebrady/shairport-sync/issues/2363) pointing directly at the problem, and to [sallyboy](https://github.com/salarabbasi112) for a [separate report](https://github.com/mikebrady/shairport-sync/issues/2362).
+
+**Enhancements**
+
+Updates were made to improve security and reliability:
+* Put very short delays in handling event channel traffic to allow the audio handlers get CPU time on low-power devices,
+* Drop UDP packets that that fail authentication,
+* Refuse most requests on unpaired AirPlay 2 connections,
+* Enforce the password from the first request in forced-classic mode,
+* Bounds-check fp-setup and short audio blocks,
+* Make SETUP fail gracefully instead of exiting,
+* Fix socket descriptor, plist and session-key leaks,
+* Cap the maximum number of concurrent connections.
+
 Version 5.8.3-dev-20-gac503d86
 ==
 **Update**
