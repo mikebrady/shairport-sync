@@ -4287,6 +4287,15 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
     debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
 
+#ifdef CONFIG_AIRPLAY_2
+    // Nothing on the event channel times out, so a thread sending on it (perhaps another
+    // connection's, relaying for a controller) can be waiting indefinitely for a reply from a source
+    // that has gone, while holding locks that the rest of this cleanup needs. The control channel
+    // has found that it has gone, so shut the event channel down first, to wake any such thread.
+    if (conn->event_channel_fd > 0)
+      shutdown(conn->event_channel_fd, SHUT_RDWR);
+#endif
+
     if (conn->player_thread) {
       debug_conn(4, conn, "player stop in rtsp_conversation_thread_cleanup_function");
       player_stop(conn); // this nulls the player_thread and cancels the threads...
