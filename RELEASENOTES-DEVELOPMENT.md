@@ -1,7 +1,7 @@
 Version 5.8.3-dev-26-g69e74143
 ==
 **Bug Fixes**
-* Fixed a bug that was causing a session to stop without warning. The fix was to remove an overly-strict TCP timeout check on the event channel and rely on the RTSP/Control channel timeout to detect when a source disappears without warning. Thanks to [crschm](https://github.com/crschm) for a [detailed bug report](https://github.com/mikebrady/shairport-sync/issues/2363) pointing directly at the problem, and to [sallyboy](https://github.com/salarabbasi112) for a [separate report](https://github.com/mikebrady/shairport-sync/issues/2362).
+* Fixed a bug that was causing a session to stop without warning. The fix was to remove an overly-strict TCP timeout check on the event channel and rely instead on the RTSP/Control channel timeout to detect when a source disappears without warning. Thanks to [crschm](https://github.com/crschm) for a [detailed bug report](https://github.com/mikebrady/shairport-sync/issues/2363) pointing directly at the problem, and to [sallyboy](https://github.com/salarabbasi112) for a [separate report](https://github.com/mikebrady/shairport-sync/issues/2362).
 
 **Enhancements**
 
