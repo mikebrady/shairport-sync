@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // Parts of the ProtocolMessage envelope that we look at when logging: field 1 = type, field 2 =
 // identifier; the payload is in an extension field whose number depends on the type.
@@ -657,6 +658,10 @@ ssize_t mrp_relay_send_session_create(rtsp_conn_info *conn) {
   return r;
 }
 
+// A short pause before relaying a message, outside any lock, so that a burst of MediaRemote traffic
+// on a low-powered device leaves time for the higher-priority playback threads. In microseconds.
+#define MRP_RELAY_PAUSE_US 2000
+
 // A controller has sent messages: pass them to the source on the stream we gave this channel,
 // starting a session for the channel first if it is new.
 void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
@@ -673,6 +678,7 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
     debug_conn(2, conn, "MRP: POST /command has no params/data.");
     return;
   }
+  usleep(MRP_RELAY_PAUSE_US);
 
   int sender_stream = 0, created = 0;
   pthread_mutex_lock(&pt_mutex);
@@ -734,6 +740,7 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
   size_t length = 0;
   uint8_t *data = pt_extract_data(req, &length);
   if (data != NULL) {
+    usleep(MRP_RELAY_PAUSE_US);
     int found = 0;
     pthread_mutex_lock(&pt_mutex);
     for (int i = 0; i < MRP_PT_MAX && !found; i++)
