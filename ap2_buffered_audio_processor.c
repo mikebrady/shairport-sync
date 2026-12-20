@@ -26,6 +26,7 @@
 
 #include "ap2_buffered_audio_processor.h"
 #include "common.h"
+#include "utilities/rtsp_message_utilities.h"
 #include "player.h"
 #include "rtp.h"
 #include "utilities/buffered_read.h"
@@ -94,9 +95,8 @@ void rtp_buffered_audio_cleanup_handler(__attribute__((unused)) void *arg) {
   debug(2, "Buffered Audio Receiver Cleanup Start.");
   rtsp_conn_info *conn = (rtsp_conn_info *)arg;
   safe_socket_close(&conn->buffered_audio_socket);
-  debug(3, "Connection %d: closing TCP Buffered Audio port: %u.", conn->connection_number,
-        conn->local_buffered_audio_port);
-  debug(2, "Connection %d: rtp_buffered_audio_processor exit.", conn->connection_number);
+  debug_conn(3, conn, "closing TCP Buffered Audio port: %u.", conn->local_buffered_audio_port);
+  debug_conn(2, conn, "rtp_buffered_audio_processor exit.");
 }
 
 void *rtp_buffered_audio_processor(void *arg) {
@@ -118,21 +118,20 @@ void *rtp_buffered_audio_processor(void *arg) {
 
   pthread_t *buffered_reader_thread = malloc(sizeof(pthread_t));
   if (buffered_reader_thread == NULL)
-    debug(1, "cannot allocate a buffered_reader_thread!");
+    die("cannot allocate a buffered_reader_thread!");
   memset(buffered_reader_thread, 0, sizeof(pthread_t));
   pthread_cleanup_push(malloc_cleanup, &buffered_reader_thread);
 
   buffered_tcp_desc *buffered_audio = malloc(sizeof(buffered_tcp_desc));
   if (buffered_audio == NULL)
-    debug(1, "cannot allocate a buffered_tcp_desc!");
+    die("cannot allocate a buffered_tcp_desc!");
   // initialise the
 
   memset(buffered_audio, 0, sizeof(buffered_tcp_desc));
   pthread_cleanup_push(malloc_cleanup, &buffered_audio);
 
   if (pthread_mutex_init(&buffered_audio->mutex, NULL))
-    debug(1, "Connection %d: error %d initialising buffered_audio mutex.", conn->connection_number,
-          errno);
+    debug_conn(1, conn, "error %d initialising buffered_audio mutex.", errno);
   pthread_cleanup_push(mutex_cleanup, &buffered_audio->mutex);
 
   if (pthread_cond_init(&buffered_audio->not_empty_cv, NULL))
@@ -147,7 +146,8 @@ void *rtp_buffered_audio_processor(void *arg) {
   buffered_audio->buffer_max_size = conn->ap2_audio_buffer_size;
   buffered_audio->buffer = malloc(conn->ap2_audio_buffer_size);
   if (buffered_audio->buffer == NULL)
-    debug(1, "cannot allocate an audio buffer of %zu bytes!", buffered_audio->buffer_max_size);
+    debug_conn(1, conn, "cannot allocate an audio buffer of %zu bytes!",
+               buffered_audio->buffer_max_size);
   pthread_cleanup_push(malloc_cleanup, &buffered_audio->buffer);
 
   buffered_audio->toq = buffered_audio->buffer;
@@ -155,14 +155,15 @@ void *rtp_buffered_audio_processor(void *arg) {
 
   buffered_audio->sock_fd = conn->buffered_audio_socket;
 
-  named_pthread_create(buffered_reader_thread, NULL, &buffered_tcp_reader, buffered_audio,
-                       "ap2_buf_rdr_%d", conn->connection_number);
+  if (named_pthread_create(buffered_reader_thread, NULL, &buffered_tcp_reader, buffered_audio,
+                           "ap2_buf_rdr_%d", conn->connection_number) != 0)
+    die("could not create the buffered_tcp_reader thread.");
   pthread_cleanup_push(thread_cleanup, buffered_reader_thread);
 
   const size_t buffer_packet_size = 16 * 1024; // it looks as if 4096 is the largest size (?)
   uint8_t *packet = malloc(buffer_packet_size);
   if (packet == NULL)
-    debug(1, "cannot allocate an audio packet buffer of %zu bytes!", buffer_packet_size);
+    debug_conn(1, conn, "cannot allocate an audio packet buffer of %zu bytes!", buffer_packet_size);
   pthread_cleanup_push(malloc_cleanup, &packet);
 
   const size_t leading_free_space_length =
@@ -170,8 +171,8 @@ void *rtp_buffered_audio_processor(void *arg) {
 
   unsigned char *m = malloc(buffer_packet_size + leading_free_space_length);
   if (m == NULL)
-    debug(1, "cannot allocate an audio m buffer of %zu bytes!",
-          buffer_packet_size + leading_free_space_length);
+    debug_conn(1, conn, "cannot allocate an audio m buffer of %zu bytes!",
+               buffer_packet_size + leading_free_space_length);
   pthread_cleanup_push(malloc_cleanup, &m);
   // unsigned char m[32 * 1024 + leading_free_space_length];
 
@@ -220,12 +221,12 @@ void *rtp_buffered_audio_processor(void *arg) {
 
     if ((play_enabled == 0) && (conn->ap2_play_enabled != 0)) {
       // play newly started
-      debug(2, "Play started.");
+      debug_conn(2, conn, "Play started.");
       new_audio_block_needed = 1;
     }
 
     if ((play_enabled != 0) && (conn->ap2_play_enabled == 0)) {
-      debug(2, "Play stopped.");
+      debug_conn(2, conn, "Play stopped.");
 #ifdef CONFIG_METADATA
       pthread_mutex_lock_and_cleanup_push(&conn->flush_mutex);
       reset_input_bitrate(conn);
@@ -271,7 +272,14 @@ void *rtp_buffered_audio_processor(void *arg) {
             conn->ap2_audio_buffer_minimum_size = bytes_remaining_in_buffer;
           // debug(1, "buffered audio packet of size %u received.", nread);
   
-          if (nread > 0) {
+          // A block is a 12-byte header, the encrypted audio, a 16-byte authentication tag and an
+          // 8-byte nonce, so anything shorter than 36 bytes can't be an audio block. It comes from
+          // the network, so check it before the header, the nonce and the ciphertext length are
+          // worked out from its length.
+          if ((nread > 0) && (nread < 36)) {
+            debug_conn(1, conn, "an audio block of %zd bytes is too short to be valid -- ignored.",
+                       nread);
+          } else if (nread > 0) {
             // got the block
             blocks_read++;                  // note, this doesn't mean they are valid audio blocks
   
@@ -296,11 +304,12 @@ void *rtp_buffered_audio_processor(void *arg) {
               pthread_cleanup_pop(1);
 #endif
               if (ssrc_is_recognised(payload_ssrc) == 0) {
-                debug(2, "Unrecognised SSRC: \"%s\" in packet %" PRIu64 ".", get_ssrc_name(payload_ssrc), blocks_read);
+                debug_conn(2, conn, "Unrecognised SSRC: \"%s\" in packet %" PRIu64 ".",
+                           get_ssrc_name(payload_ssrc), blocks_read);
               } else {
-                debug(2, "Connection %d: incoming audio encoding is%s \"%s\".",
-                      conn->connection_number, previous_ssrc == SSRC_NONE ? "" : " switching to",
-                      get_ssrc_name(payload_ssrc));
+                debug_conn(2, conn, "incoming audio encoding is%s \"%s\".",
+                           previous_ssrc == SSRC_NONE ? "" : " switching to",
+                           get_ssrc_name(payload_ssrc));
               }
             }
             
@@ -335,15 +344,18 @@ void *rtp_buffered_audio_processor(void *arg) {
                     nonce,
                     conn->session_key); // *k
                 if (response == 0) {
-                  debug(2, "%s block %" PRIu64 " deciphered to %llu bytes.", get_ssrc_name(payload_ssrc), blocks_read, new_payload_length);
+                  debug_conn(2, conn, "%s block %" PRIu64 " deciphered to %llu bytes.",
+                             get_ssrc_name(payload_ssrc), blocks_read, new_payload_length);
                   debug_print_buffer(1, payload_pointer, new_payload_length);
                 } else {
-                  debug(2, "Error decrypting %s block %" PRIu64 " -- packet length %zd.", get_ssrc_name(payload_ssrc), blocks_read,
-                        nread);
+                  debug_conn(2, conn, "Error decrypting %s block %" PRIu64 " -- packet length %zd.",
+                             get_ssrc_name(payload_ssrc), blocks_read, nread);
                 }
               } else {
-                debug(2,
-                      "No session key, so %s block %" PRIu64 " can not be deciphered -- skipped.", get_ssrc_name(payload_ssrc), blocks_read);
+                debug_conn(2, conn,
+                           "No session key, so %s block %" PRIu64
+                           " can not be deciphered -- skipped.",
+                           get_ssrc_name(payload_ssrc), blocks_read);
               }
             }
   
@@ -352,7 +364,8 @@ void *rtp_buffered_audio_processor(void *arg) {
               new_audio_block_needed = 0; // a valid block has been read.
               // if necessary, set the input rate...
               if (conn->input_rate == 0) {
-                debug(2, "Preparing initial decoding chain for %s.", get_ssrc_name(payload_ssrc));
+                debug_conn(2, conn, "Preparing initial decoding chain for %s.",
+                           get_ssrc_name(payload_ssrc));
                 prepare_decoding_chain(conn, payload_ssrc); // needed to set the input rate...
                 sequence_number_for_player =
                     seq_no & 0xffff; // this is arbitrary -- the sequence_number_for_player numbers will
@@ -362,17 +375,18 @@ void *rtp_buffered_audio_processor(void *arg) {
             if (blocks_read > 1) {
               uint32_t t_expected_seqno = (previous_seqno + 1) & 0x7fffff;
               if (t_expected_seqno != seq_no) {
-                debug(2,
-                      "reading block %u, the sequence number differs from the expected sequence "
-                      "number %u. The previous sequence number was %u",
-                      seq_no, t_expected_seqno, previous_seqno);
+                debug_conn(2, conn,
+                           "reading block %u, the sequence number differs from the expected "
+                           "sequence number %u. The previous sequence number was %u",
+                           seq_no, t_expected_seqno, previous_seqno);
               }
               uint32_t t_expected_timestamp =
                   previous_timestamp + get_ssrc_block_length(previous_ssrc);
               int32_t diff = timestamp - t_expected_timestamp;
               if (diff != 0) {
-                debug(2, "reading block %u, the timestamp %u differs from expected_timestamp %u.",
-                      seq_no, timestamp, t_expected_timestamp);
+                debug_conn(2, conn,
+                           "reading block %u, the timestamp %u differs from expected_timestamp %u.",
+                           seq_no, timestamp, t_expected_timestamp);
               }
             }          
           }
@@ -381,14 +395,15 @@ void *rtp_buffered_audio_processor(void *arg) {
 
       if (nread == 0) {
         // nread is 0 -- the port has been closed
-        debug(2, "Connection %d: buffered audio port closed!", conn->connection_number);
+        debug_conn(2, conn, "buffered audio port closed!");
         finished = 1;
       } else if (nread < 0) {
         char errorstring[1024];
         (void)!strerror_r(errno, (char *)errorstring,
                           sizeof(errorstring)); // (void) ! to suppress unused response warning
-        debug(1, "error in rtp_buffered_audio_processor %d: \"%s\". Could not recv a data_len .",
-              errno, errorstring);
+        debug_conn(1, conn,
+                   "error in rtp_buffered_audio_processor %d: \"%s\". Could not recv a data_len .",
+                   errno, errorstring);
         finished = 1;
       }
     }
@@ -402,32 +417,33 @@ void *rtp_buffered_audio_processor(void *arg) {
 #ifdef CONFIG_METADATA
             reset_input_bitrate(conn);
 #endif
-            debug(3, "immediate flush started at sequence number %u until sequence number of %u.",
-                  seq_no, conn->ap2_immediate_flush_until_sequence_number);
+            debug_conn(3, conn,
+                       "immediate flush started at sequence number %u until sequence number of %u.",
+                       seq_no, conn->ap2_immediate_flush_until_sequence_number);
           }
           
           if (conn->ap2_immediate_flush_until_sequence_number != 0) {
             if (a_minus_b_mod23(seq_no, conn->ap2_immediate_flush_until_sequence_number) > 0) {
               if (payload_ssrc == SSRC_NONE) {
-                debug(3,
-                      "immediate flush endpoint followed by a SSRC_NONE packet. Seq_no is %u, "
-                      "conn->ap2_immediate_flush_until_sequence_number is %u.",
-                      seq_no, conn->ap2_immediate_flush_until_sequence_number);
-  
+                debug_conn(3, conn,
+                           "immediate flush endpoint followed by a SSRC_NONE packet. Seq_no is %u, "
+                           "conn->ap2_immediate_flush_until_sequence_number is %u.",
+                           seq_no, conn->ap2_immediate_flush_until_sequence_number);
+
               } else {
-                debug(3,
-                      "immediate flush may have escaped its endpoint! Seq_no is %u, "
-                      "conn->ap2_immediate_flush_until_sequence_number is %u.",
-                      seq_no, conn->ap2_immediate_flush_until_sequence_number);
+                debug_conn(3, conn,
+                           "immediate flush may have escaped its endpoint! Seq_no is %u, "
+                           "conn->ap2_immediate_flush_until_sequence_number is %u.",
+                           seq_no, conn->ap2_immediate_flush_until_sequence_number);
               }
               flush_finished = 1;
             }
   
             if (a_minus_b_mod23(seq_no, conn->ap2_immediate_flush_until_sequence_number) >= 0) {
-              debug(3,
-                    "immediate flush completed at seq_no: %u, "
-                    "conn->ap2_immediate_flush_until_sequence_number: %u.",
-                    seq_no, conn->ap2_immediate_flush_until_sequence_number);
+              debug_conn(3, conn,
+                         "immediate flush completed at seq_no: %u, "
+                         "conn->ap2_immediate_flush_until_sequence_number: %u.",
+                         seq_no, conn->ap2_immediate_flush_until_sequence_number);
               flush_finished = 1;
             }
           } else {
@@ -457,22 +473,22 @@ void *rtp_buffered_audio_processor(void *arg) {
             for (f = 0; f < MAX_DEFERRED_FLUSH_REQUESTS; f++) {
               if ((conn->ap2_deferred_flush_requests[f].inUse != 0) &&
                   (conn->ap2_deferred_flush_requests[f].active == 0)) {
-                debug(3,
-                      "deferred flush cancelled by an immediate flush:  flushFromTS: %12u, "
-                      "flushFromSeq: %12u, "
-                      "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
-                      conn->ap2_deferred_flush_requests[f].flushFromTS,
-                      conn->ap2_deferred_flush_requests[f].flushFromSeq,
-                      conn->ap2_deferred_flush_requests[f].flushUntilTS,
-                      conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
+                debug_conn(
+                    3, conn,
+                    "deferred flush cancelled by an immediate flush:  flushFromTS: %12u, "
+                    "flushFromSeq: %12u, flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
+                    conn->ap2_deferred_flush_requests[f].flushFromTS,
+                    conn->ap2_deferred_flush_requests[f].flushFromSeq,
+                    conn->ap2_deferred_flush_requests[f].flushUntilTS,
+                    conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
               }
               conn->ap2_deferred_flush_requests[f].inUse = 0;
               conn->ap2_deferred_flush_requests[f].active = 0;
             }
 
           } else {
-            debug(3, "immediate flush of block %u until block %u", seq_no,
-                  conn->ap2_immediate_flush_until_sequence_number);
+            debug_conn(3, conn, "immediate flush of block %u until block %u", seq_no,
+                       conn->ap2_immediate_flush_until_sequence_number);
             ap2_immediate_flush_requested = 1;
             new_audio_block_needed = 1; //
           }
@@ -487,13 +503,13 @@ void *rtp_buffered_audio_processor(void *arg) {
         if (conn->ap2_deferred_flush_requests[f].inUse != 0) {
           if ((conn->ap2_deferred_flush_requests[f].flushFromSeq == seq_no) &&
               (conn->ap2_deferred_flush_requests[f].flushUntilSeq != seq_no)) {
-            debug(3,
-                  "deferred flush activated:  flushFromTS: %12u, flushFromSeq: %12u, "
-                  "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
-                  conn->ap2_deferred_flush_requests[f].flushFromTS,
-                  conn->ap2_deferred_flush_requests[f].flushFromSeq,
-                  conn->ap2_deferred_flush_requests[f].flushUntilTS,
-                  conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
+            debug_conn(3, conn,
+                       "deferred flush activated:  flushFromTS: %12u, flushFromSeq: %12u, "
+                       "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
+                       conn->ap2_deferred_flush_requests[f].flushFromTS,
+                       conn->ap2_deferred_flush_requests[f].flushFromSeq,
+                       conn->ap2_deferred_flush_requests[f].flushUntilTS,
+                       conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
 #ifdef CONFIG_METADATA
             reset_input_bitrate(conn);
 #endif
@@ -501,41 +517,42 @@ void *rtp_buffered_audio_processor(void *arg) {
             new_audio_block_needed = 1;
           }
           if (conn->ap2_deferred_flush_requests[f].flushUntilSeq == seq_no) {
-            debug(3,
-                  "deferred flush terminated: flushFromTS: %12u, flushFromSeq: %12u, "
-                  "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
-                  conn->ap2_deferred_flush_requests[f].flushFromTS,
-                  conn->ap2_deferred_flush_requests[f].flushFromSeq,
-                  conn->ap2_deferred_flush_requests[f].flushUntilTS,
-                  conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
+            debug_conn(3, conn,
+                       "deferred flush terminated: flushFromTS: %12u, flushFromSeq: %12u, "
+                       "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
+                       conn->ap2_deferred_flush_requests[f].flushFromTS,
+                       conn->ap2_deferred_flush_requests[f].flushFromSeq,
+                       conn->ap2_deferred_flush_requests[f].flushUntilTS,
+                       conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
             conn->ap2_deferred_flush_requests[f].active = 0;
             conn->ap2_deferred_flush_requests[f].inUse = 0;
           } else if (a_minus_b_mod23(seq_no, conn->ap2_deferred_flush_requests[f].flushUntilSeq) >
                      0) {
             // now, do a modulo 2^23 unsigned int calculation to see if we may have overshot the
             // flushUntilSeq
-            debug(3,
-                  "deferred flush terminated due to overshoot at block %u: flushFromTS: %12u, "
-                  "flushFromSeq: %12u, "
-                  "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
-                  seq_no, conn->ap2_deferred_flush_requests[f].flushFromTS,
-                  conn->ap2_deferred_flush_requests[f].flushFromSeq,
-                  conn->ap2_deferred_flush_requests[f].flushUntilTS,
-                  conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
+            debug_conn(
+                3, conn,
+                "deferred flush terminated due to overshoot at block %u: flushFromTS: %12u, "
+                "flushFromSeq: %12u, flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
+                seq_no, conn->ap2_deferred_flush_requests[f].flushFromTS,
+                conn->ap2_deferred_flush_requests[f].flushFromSeq,
+                conn->ap2_deferred_flush_requests[f].flushUntilTS,
+                conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
             conn->ap2_deferred_flush_requests[f].active = 0;
             conn->ap2_deferred_flush_requests[f].inUse = 0;
-            debug(2, "immediate flush was %s.", ap2_immediate_flush_requested == 0 ? "off" : "on");
+            debug_conn(2, conn, "immediate flush was %s.",
+                       ap2_immediate_flush_requested == 0 ? "off" : "on");
           } else if (conn->ap2_deferred_flush_requests[f].active != 0) {
             new_audio_block_needed = 1;
-            debug(3,
-                  "deferred flush of block: %u, timestamp: %u, SSRC: \"%s\". flushFromTS: %12u, "
-                  "flushFromSeq: %12u, "
-                  "flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
-                  seq_no, timestamp, get_ssrc_name(payload_ssrc),
-                  conn->ap2_deferred_flush_requests[f].flushFromTS,
-                  conn->ap2_deferred_flush_requests[f].flushFromSeq,
-                  conn->ap2_deferred_flush_requests[f].flushUntilTS,
-                  conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
+            debug_conn(
+                3, conn,
+                "deferred flush of block: %u, timestamp: %u, SSRC: \"%s\". flushFromTS: %12u, "
+                "flushFromSeq: %12u, flushUntilTS: %12u, flushUntilSeq: %12u, timestamp: %12u.",
+                seq_no, timestamp, get_ssrc_name(payload_ssrc),
+                conn->ap2_deferred_flush_requests[f].flushFromTS,
+                conn->ap2_deferred_flush_requests[f].flushFromSeq,
+                conn->ap2_deferred_flush_requests[f].flushUntilTS,
+                conn->ap2_deferred_flush_requests[f].flushUntilSeq, timestamp);
           }
         }
       }
@@ -626,11 +643,12 @@ void *rtp_buffered_audio_processor(void *arg) {
                         nonce,
                         conn->session_key); // *k
                     if (response != 0)
-                      debug(1, "Error decrypting audio packet %u -- packet length %zd.", seq_no,
-                            nread);
+                      debug_conn(1, conn, "Error decrypting audio packet %u -- packet length %zd.",
+                                 seq_no, nread);
                   } else {
-                    debug(2,
-                          "No session key, so the audio packet can not be deciphered -- skipped.");
+                    debug_conn(
+                        2, conn,
+                        "No session key, so the audio packet can not be deciphered -- skipped.");
                   }
 
                   if ((response == 0) && (new_payload_length > 0)) {
@@ -659,37 +677,30 @@ void *rtp_buffered_audio_processor(void *arg) {
                     int mute =
                         ((packets_played_in_this_sequence == 0) && (ssrc_is_aac(payload_ssrc)));
                     if (mute) {
-                      debug(2, "Connection %d: muting first AAC block -- block %u -- timestamp %u.",
-                            conn->connection_number, seq_no, timestamp);
+                      debug_conn(2, conn, "muting first AAC block -- block %u -- timestamp %u.",
+                                 seq_no, timestamp);
                     }
                     int32_t timestamp_difference = 0;
                     if (packets_played_in_this_sequence == 0) {
                       // first_block_in_this_sequence = seq_no;
                       first_timestamp_in_this_sequence = timestamp;
-                      debug(2,
-                            "Connection %d: "
-                            "first block %u, first timestamp %u.",
-                            conn->connection_number, seq_no, timestamp);
+                      debug_conn(2, conn, "first block %u, first timestamp %u.", seq_no, timestamp);
                     } else {
                       timestamp_difference = timestamp - expected_timestamp;
                       if (timestamp_difference != 0) {
-                        debug(2,
-                              "Connection %d: "
-                              "unexpected timestamp in block %u. Actual: %u, expected: %u "
-                              "difference: %d, "
-                              "%f ms. "
-                              "Positive means later, i.e. a gap. First timestamp was %u, payload "
-                              "type: \"%s\".",
-                              conn->connection_number, seq_no, timestamp, expected_timestamp,
-                              timestamp_difference,
-                              1000.0 * timestamp_difference / conn->input_rate,
-                              first_timestamp_in_this_sequence, get_ssrc_name(payload_ssrc));
+                        debug_conn(2, conn,
+                                   "unexpected timestamp in block %u. Actual: %u, expected: %u "
+                                   "difference: %d, %f ms. Positive means later, i.e. a gap. First "
+                                   "timestamp was %u, payload type: \"%s\".",
+                                   seq_no, timestamp, expected_timestamp, timestamp_difference,
+                                   1000.0 * timestamp_difference / conn->input_rate,
+                                   first_timestamp_in_this_sequence, get_ssrc_name(payload_ssrc));
                         // mute the first packet after a discontinuity
                         if (ssrc_is_aac(payload_ssrc)) {
-                          debug(2,
-                                "Connection %d: muting first AAC block -- block %u -- following a "
-                                "timestamp discontinuity, timestamp %u.",
-                                conn->connection_number, seq_no, timestamp);
+                          debug_conn(2, conn,
+                                     "muting first AAC block -- block %u -- following a timestamp "
+                                     "discontinuity, timestamp %u.",
+                                     seq_no, timestamp);
                           mute = 1;
                         }
                       }
@@ -721,18 +732,19 @@ void *rtp_buffered_audio_processor(void *arg) {
                       int32_t abs_timestamp_difference = -timestamp_difference;
                       if ((size_t)abs_timestamp_difference > get_ssrc_block_length(payload_ssrc)) {
                         skip_this_block = 1;
-                        debug(2,
-                              "skipping block %u because it is too old. Timestamp "
-                              "difference: %d, length of block: %zu.",
-                              seq_no, timestamp_difference, get_ssrc_block_length(payload_ssrc));
+                        debug_conn(2, conn,
+                                   "skipping block %u because it is too old. Timestamp difference: "
+                                   "%d, length of block: %zu.",
+                                   seq_no, timestamp_difference,
+                                   get_ssrc_block_length(payload_ssrc));
                       }
                     }
                     if (skip_this_block == 0) {
                       uint32_t packet_size = player_put_packet(
                           payload_ssrc, sequence_number_for_player, timestamp, payload_pointer,
                           payload_length, mute, timestamp_difference, conn, seq_no);
-                      debug(4, "block %u, timestamp %u, length %u sent to the player.", seq_no,
-                            timestamp, packet_size);
+                      debug_conn(4, conn, "block %u, timestamp %u, length %u sent to the player.",
+                                 seq_no, timestamp, packet_size);
                       // keep the 64-bit timestamp extension reference up to date
                       note_ptp_rtp_timestamp(conn, timestamp);
                       sequence_number_for_player++;                 // simply increment
@@ -741,43 +753,45 @@ void *rtp_buffered_audio_processor(void *arg) {
                     }
                   }
                 } else {
-                  debug(3,
-                        "skipped deciphering block %u with timestamp %u because its lead time is "
-                        "out of range at %g "
-                        "seconds.",
-                        seq_no, timestamp, lead_time * 1.0E-9);
+                  debug_conn(3, conn,
+                             "skipped deciphering block %u with timestamp %u because its lead time "
+                             "is out of range at %g seconds.",
+                             seq_no, timestamp, lead_time * 1.0E-9);
                   uint32_t currentAnchorRTP = 0;
                   uint64_t currentAnchorLocalTime = 0;
                   if (get_ptp_anchor_local_time_info(conn, &currentAnchorRTP,
                                                      &currentAnchorLocalTime) == clock_ok) {
-                    debug(3, "anchorRTP: %u, anchorLocalTime: %" PRIu64 ".", currentAnchorRTP,
-                          currentAnchorLocalTime);
+                    debug_conn(3, conn, "anchorRTP: %u, anchorLocalTime: %" PRIu64 ".",
+                               currentAnchorRTP, currentAnchorLocalTime);
                   } else {
-                    debug(3, "Clock not okay");
+                    debug_conn(3, conn, "Clock not okay");
                   }
                 }
               } else {
-                debug(2, "Unrecognised or invalid ssrc: %s.", get_ssrc_name(payload_ssrc));
+                debug_conn(2, conn, "Unrecognised or invalid ssrc: %s.",
+                           get_ssrc_name(payload_ssrc));
               }
             } else {
-              debug(1, "dropping buffer that should have played before the last actually played.");
+              debug_conn(
+                  1, conn,
+                  "dropping buffer that should have played before the last actually played.");
             }
             new_audio_block_needed = 1; // the block has been used up and is no longer current
           } else {
             if ((very_early_packets_signalled == 0) &&
                 (lead_time * 1E-9 > (config.audio_decoded_buffer_desired_length + 0.2))) {
-              debug(1,
-                    "incoming frame, sequence number %u suddenly has a lead time of %f seconds, "
-                    "with a desired "
-                    "decoded buffer length of %f.",
-                    seq_no, 1.0 * lead_time * 1E-9, config.audio_decoded_buffer_desired_length);
+              debug_conn(1, conn,
+                         "incoming frame, sequence number %u suddenly has a lead time of %f "
+                         "seconds, with a desired decoded buffer length of %f.",
+                         seq_no, 1.0 * lead_time * 1E-9,
+                         config.audio_decoded_buffer_desired_length);
               very_early_packets_signalled = 1;
             }
             usleep(((1000000 * conn->frames_per_packet) / conn->input_rate) *
                    2); // wait for approximately the length of two packets
           }
         } else {
-          debug(4, "just you wait, Henry Higgins, without valid timing information...");
+          debug_conn(4, conn, "just you wait, Henry Higgins, without valid timing information...");
           usleep(20000); // just you wait, Henry Higgins...
         }
       }

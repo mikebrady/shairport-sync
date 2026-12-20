@@ -182,6 +182,8 @@ plist_t destinationArchive(const char *deviceUUID) {
   uint32_t bplist_len = 0;
   plist_to_bin(archive_plist, &bplist_buf, &bplist_len);
   plist_free(archive_plist);
+  if (bplist_buf == NULL)
+    debug(1, "could not encode the destination archive as a binary plist.");
 
   plist_t reply = plist_new_data(bplist_buf, bplist_len);
   free(bplist_buf);
@@ -271,10 +273,9 @@ ssize_t ap2_event_send_dev_mule(unsigned int repeat_mode) {
     result = ap2_event_port_post_command(conn, modernMediaCommand);
     plist_free(modernMediaCommand);
     if (result <= 0)
-      debug(1, "Connection %d: error %zd when sending set shuffle mode command.",
-            conn->connection_number, result);
+      debug_conn(1, conn, "error %zd when sending set shuffle mode command.", result);
   } else {
-    debug(1, "No connection when sending set shuffle mode command.");
+    debug_conn(1, conn, "No connection when sending set shuffle mode command.");
   }
   return result;
 }
@@ -297,10 +298,9 @@ ssize_t ap2_event_send_set_repeat_mode(unsigned int repeat_mode) {
     result = ap2_event_port_post_command(conn, modernMediaCommand);
     plist_free(modernMediaCommand);
     if (result <= 0)
-      debug(1, "Connection %d: error %zd when sending set repeat mode command.",
-            conn->connection_number, result);
+      debug_conn(1, conn, "error %zd when sending set repeat mode command.", result);
   } else {
-    debug(1, "No connection when sending set repeat mode command.");
+    debug_conn(1, conn, "No connection when sending set repeat mode command.");
   }
   return result;
 }
@@ -323,10 +323,9 @@ ssize_t ap2_event_send_set_shuffle_mode(unsigned int shuffle_mode) {
     result = ap2_event_port_post_command(conn, modernMediaCommand);
     plist_free(modernMediaCommand);
     if (result <= 0)
-      debug(1, "Connection %d: error %zd when sending set shuffle mode command.",
-            conn->connection_number, result);
+      debug_conn(1, conn, "error %zd when sending set shuffle mode command.", result);
   } else {
-    debug(1, "No connection when sending set shuffle mode command.");
+    debug_conn(1, conn, "No connection when sending set shuffle mode command.");
   }
   return result;
 }
@@ -353,7 +352,7 @@ ssize_t ap2_event_send_unit_volume_notification(rtsp_conn_info *conn, double vol
       if (plistString != NULL) {
         char *plist_as_string = plist_as_xml_text(request_plist);
         if (plist_as_string != NULL) {
-          debug(4, "Plist is: \"%s\".", plist_as_string);
+          debug_conn(4, conn, "Plist is: \"%s\".", plist_as_string);
           free(plist_as_string);
         }
         sbuf_printf(sbuf, "POST /command RTSP/1.0\r\nContent-Length: %u\r\n", plistStringLength);
@@ -366,16 +365,15 @@ ssize_t ap2_event_send_unit_volume_notification(rtsp_conn_info *conn, double vol
         size_t l = 0;
         sbuf_buf_and_length(sbuf, &b, &l);
         result = ap2_event_port_send_message(conn, b, l);
-        debug(3, "Connection %d: request to set volume to %f sent. Result is %zd.",
-              conn->connection_number, volume, result);
+        debug_conn(3, conn, "request to set volume to %f sent. Result is %zd.", volume, result);
         sbuf_clear(sbuf);
       }
       plist_free(request_plist);
       pthread_cleanup_pop(1); // delete the structured buffer
     }
   } else {
-    debug(1, "Connection %d: volume notification request is %f, but must be between 0.0 and 1.0",
-          conn->connection_number, volume);
+    debug_conn(1, conn, "volume notification request is %f, but must be between 0.0 and 1.0",
+               volume);
   }
   return result;
 }

@@ -156,6 +156,9 @@ void _die(const char *filename, const int linenumber, const char *format, ...) {
     fprintf(stderr, "fatal error: exit cleanup could not be completed.\n");
     _Exit(EXIT_FAILURE);
   }
+  // with no exit requester (e.g. before debug_init() has been called), exit now:
+  // the caller must never carry on after a die()
+  _Exit(EXIT_FAILURE);
 }
 
 void _warn(const char *filename, const int linenumber, const char *format, ...) {

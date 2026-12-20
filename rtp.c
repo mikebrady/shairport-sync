@@ -27,6 +27,7 @@
 
 #include "rtp.h"
 #include "common.h"
+#include "utilities/rtsp_message_utilities.h"
 #include "player.h"
 #include "rtsp.h"
 #include "utilities/network_utilities.h"
@@ -142,7 +143,7 @@ void rtp_initialise(rtsp_conn_info *conn) {
   // initialise the timer mutex
   int rc = pthread_mutex_init(&conn->reference_time_mutex, NULL);
   if (rc)
-    debug(1, "Error initialising reference_time_mutex.");
+    debug_conn(1, conn, "Error initialising reference_time_mutex.");
 }
 
 void rtp_terminate(rtsp_conn_info *conn) {
@@ -150,7 +151,7 @@ void rtp_terminate(rtsp_conn_info *conn) {
   // destroy the timer mutex
   int rc = pthread_mutex_destroy(&conn->reference_time_mutex);
   if (rc)
-    debug(1, "Error destroying reference_time_mutex variable.");
+    debug_conn(1, conn, "Error destroying reference_time_mutex variable.");
 }
 
 uint64_t local_to_remote_time_difference_now(rtsp_conn_info *conn) {
@@ -211,10 +212,10 @@ void *rtp_audio_receiver(void *arg) {
       stat_mean += stat_delta / stat_n;
       stat_M2 += stat_delta * (time_interval_us - stat_mean);
       if ((stat_n != 1) && (stat_n % 2500 == 0)) {
-        debug(2,
-              "Packet reception interval stats: mean, standard deviation and max for the last "
-              "2,500 packets in microseconds: %10.1f, %10.1f, %10.1f.",
-              stat_mean, sqrtf(stat_M2 / (stat_n - 1)), longest_packet_time_interval_us);
+        debug_conn(2, conn,
+                   "Packet reception interval stats: mean, standard deviation and max for the last "
+                   "2,500 packets in microseconds: %10.1f, %10.1f, %10.1f.",
+                   stat_mean, sqrtf(stat_M2 / (stat_n - 1)), longest_packet_time_interval_us);
         stat_n = 0;
         stat_mean = 0.0;
         stat_M2 = 0.0;
@@ -260,7 +261,8 @@ void *rtp_audio_receiver(void *arg) {
             last_seqno = seqno; // reset warning...
           }
         } else {
-          debug(3, "Audio Receiver -- Retransmitted Audio Data Packet %u received.", seqno);
+          debug_conn(3, conn, "Audio Receiver -- Retransmitted Audio Data Packet %u received.",
+                     seqno);
         }
 
         uint32_t actual_timestamp = ntohl(*(uint32_t *)(pktp + 4));
@@ -281,27 +283,28 @@ void *rtp_audio_receiver(void *arg) {
             player_put_packet(ALAC_44100_S16_2, seqno, actual_timestamp, pktp, plen, 0, 0,
                               conn, seqno); // original format, no mute, not discontinuous
           else
-            debug(3, "Dropping audio packet %u to simulate a bad connection.", seqno);
+            debug_conn(3, conn, "Dropping audio packet %u to simulate a bad connection.", seqno);
           continue;
         }
         if (type == 0x56 && seqno == 0) {
-          debug(2, "resend-related request packet received, ignoring.");
+          debug_conn(2, conn, "resend-related request packet received, ignoring.");
           continue;
         }
-        debug(1, "Audio receiver -- Unknown RTP packet of type 0x%02X length %zd seqno %d", type,
-              nread, seqno);
+        debug_conn(1, conn,
+                   "Audio receiver -- Unknown RTP packet of type 0x%02X length %zd seqno %d", type,
+                   nread, seqno);
       }
       warn("Audio receiver -- Unknown RTP packet of type 0x%02X length %zd.", type, nread);
     } else {
       char em[1024];
       strerror_r(errno, em, sizeof(em));
-      debug(1, "Error %d receiving an audio packet: \"%s\".", errno, em);
+      debug_conn(1, conn, "Error %d receiving an audio packet: \"%s\".", errno, em);
     }
   }
 
-  debug(1, "Audio receiver thread \"normal\" exit -- this can't happen. Hah!");
+  debug_conn(1, conn, "Audio receiver thread \"normal\" exit -- this can't happen. Hah!");
   pthread_cleanup_pop(0); // don't execute anything here.
-  debug(2, "Audio receiver thread exit.");
+  debug_conn(2, (rtsp_conn_info *)arg, "Audio receiver thread exit.");
   pthread_exit(NULL);
 }
 
@@ -393,8 +396,8 @@ void *rtp_control_receiver(void *arg) {
 
             if (config.userSuppliedLatency) {
               if (config.userSuppliedLatency != conn->latency) {
-                debug(1, "Using the user-supplied latency: %" PRIu32 ".",
-                      config.userSuppliedLatency);
+                debug_conn(1, conn, "Using the user-supplied latency: %" PRIu32 ".",
+                           config.userSuppliedLatency);
               }
               conn->latency = config.userSuppliedLatency;
             } else {
@@ -458,14 +461,13 @@ void *rtp_control_receiver(void *arg) {
 
                 if (la != conn->latency) {
                   conn->latency = la;
-                  debug(2,
-                        "New latency: %" PRIu32 ", sync latency: %" PRIu32
-                        ", minimum latency: %" PRIu32 ", maximum "
-                        "latency: %" PRIu32 ", fixed offset: %" PRIu32
-                        ", audio_backend_latency_offset: %f.",
-                        conn->latency, sync_rtp_timestamp - rtp_timestamp_less_latency,
-                        conn->minimum_latency, conn->maximum_latency, config.fixedLatencyOffset,
-                        config.audio_backend_latency_offset);
+                  debug_conn(2, conn,
+                             "New latency: %" PRIu32 ", sync latency: %" PRIu32
+                             ", minimum latency: %" PRIu32 ", maximum latency: %" PRIu32
+                             ", fixed offset: %" PRIu32 ", audio_backend_latency_offset: %f.",
+                             conn->latency, sync_rtp_timestamp - rtp_timestamp_less_latency,
+                             conn->minimum_latency, conn->maximum_latency,
+                             config.fixedLatencyOffset, config.audio_backend_latency_offset);
                 }
               }
             }
@@ -504,15 +506,15 @@ void *rtp_control_receiver(void *arg) {
               double time_difference_in_frames =
                   (1.0 * time_difference * conn->input_rate) / 1000000000;
               double frame_change = frame_difference - time_difference_in_frames;
-              debug(2,
-                    "AP1 control thread: set_ntp_anchor_info: rtptime: %" PRIu32
-                    ", networktime: %" PRIx64 ", frame adjustment: %7.3f.",
-                    sync_rtp_timestamp, remote_time_of_sync, frame_change);
+              debug_conn(2, conn,
+                         "AP1 control thread: set_ntp_anchor_info: rtptime: %" PRIu32
+                         ", networktime: %" PRIx64 ", frame adjustment: %7.3f.",
+                         sync_rtp_timestamp, remote_time_of_sync, frame_change);
             } else {
-              debug(2,
-                    "AP1 control thread: set_ntp_anchor_info: rtptime: %" PRIu32
-                    ", networktime: %" PRIx64 ".",
-                    sync_rtp_timestamp, remote_time_of_sync);
+              debug_conn(2, conn,
+                         "AP1 control thread: set_ntp_anchor_info: rtptime: %" PRIu32
+                         ", networktime: %" PRIx64 ".",
+                         sync_rtp_timestamp, remote_time_of_sync);
             }
 
             conn->anchor_time = remote_time_of_sync;
@@ -532,13 +534,14 @@ void *rtp_control_receiver(void *arg) {
               conn->reference_to_previous_frame_difference =
                   sync_rtp_timestamp - old_reference_timestamp;
           } else {
-            debug(2, "Sync packet received before we got a timing packet back.");
+            debug_conn(2, conn, "Sync packet received before we got a timing packet back.");
           }
         } else if (packet[1] == 0xd6) { // resent audio data in the control path -- whaale only?
           pktp = packet + 4;
           plen -= 4;
           seq_t seqno = ntohs(*(uint16_t *)(pktp + 2));
-          debug(3, "Control Receiver -- Retransmitted Audio Data Packet %u received.", seqno);
+          debug_conn(3, conn, "Control Receiver -- Retransmitted Audio Data Packet %u received.",
+                     seqno);
 
           uint32_t actual_timestamp = ntohl(*(uint32_t *)(pktp + 4));
 
@@ -553,30 +556,32 @@ void *rtp_control_receiver(void *arg) {
                               conn, seqno); // original format, no mute, not discontinuous
             continue;
           } else {
-            debug(3, "Too-short retransmitted audio packet received in control port, ignored.");
+            debug_conn(3, conn,
+                       "Too-short retransmitted audio packet received in control port, ignored.");
           }
         } else
-          debug(1, "Control Receiver -- Unknown RTP packet of type 0x%02X length %zd, ignored.",
-                packet[1], nread);
+          debug_conn(1, conn,
+                     "Control Receiver -- Unknown RTP packet of type 0x%02X length %zd, ignored.",
+                     packet[1], nread);
       } else {
-        debug(3, "Control Receiver -- dropping a packet to simulate a bad network.");
+        debug_conn(3, conn, "Control Receiver -- dropping a packet to simulate a bad network.");
       }
     } else {
 
       char em[1024];
       strerror_r(errno, em, sizeof(em));
-      debug(1, "Control Receiver -- error %d receiving a packet: \"%s\".", errno, em);
+      debug_conn(1, conn, "Control Receiver -- error %d receiving a packet: \"%s\".", errno, em);
     }
   }
-  debug(1, "Control RTP thread \"normal\" exit -- this can't happen. Hah!");
+  debug_conn(1, conn, "Control RTP thread \"normal\" exit -- this can't happen. Hah!");
   pthread_cleanup_pop(0); // don't execute anything here.
-  debug(2, "Control RTP thread exit.");
+  debug_conn(2, (rtsp_conn_info *)arg, "Control RTP thread exit.");
   pthread_exit(NULL);
 }
 
 void rtp_timing_sender_cleanup_handler(void *arg) {
   rtsp_conn_info *conn = (rtsp_conn_info *)arg;
-  debug(4, "Connection %d: Timing Sender Cleanup.", conn->connection_number);
+  debug_conn(4, conn, "Timing Sender Cleanup.");
 }
 
 void *rtp_timing_sender(void *arg) {
@@ -606,13 +611,12 @@ void *rtp_timing_sender(void *arg) {
     if (conn->udp_clock_sender_is_initialised == 0) {
       request_number = 0;
       conn->udp_clock_sender_is_initialised = 1;
-      debug(2, "AP1 clock sender thread: initialised.");
+      debug_conn(2, conn, "AP1 clock sender thread: initialised.");
     }
     // debug(1,"Send a timing request");
 
     if (!conn->rtp_running)
-      debug(1, "rtp_timing_sender called without active stream in RTSP conversation thread %d!",
-            conn->connection_number);
+      debug_conn(1, conn, "rtp_timing_sender called without an active stream!");
 
     // debug(1, "Requesting ntp timestamp exchange.");
 
@@ -632,11 +636,12 @@ void *rtp_timing_sender(void *arg) {
                  (struct sockaddr *)&conn->rtp_client_timing_socket, msgsize) == -1) {
         char em[1024];
         strerror_r(errno, em, sizeof(em));
-        debug(1, "Connection %d: error %d using send-to to timing socket %d: \"%s\".",
-              conn->connection_number, errno, conn->timing_socket, em);
+        debug_conn(1, conn, "error %d using send-to to timing socket %d: \"%s\".", errno,
+                   conn->timing_socket, em);
       }
     } else {
-      debug(3, "Timing Sender Thread -- dropping outgoing packet to simulate bad network.");
+      debug_conn(3, conn,
+                 "Timing Sender Thread -- dropping outgoing packet to simulate bad network.");
     }
 
     request_number++;
@@ -646,14 +651,14 @@ void *rtp_timing_sender(void *arg) {
     else
       usleep(3000000);
   }
-  debug(3, "rtp_timing_sender thread interrupted. This should never happen.");
+  debug_conn(3, conn, "rtp_timing_sender thread interrupted. This should never happen.");
   pthread_cleanup_pop(0); // don't execute anything here.
   pthread_exit(NULL);
 }
 
 void rtp_timing_receiver_cleanup_handler(void *arg) {
   rtsp_conn_info *conn = (rtsp_conn_info *)arg;
-  debug(4, "Timing Receiver Cleanup.");
+  debug_conn(4, conn, "Timing Receiver Cleanup.");
   // walk down the list of DACP / gradient pairs, if any
   nvll *gradients = config.gradients;
   if (conn->dacp_id)
@@ -669,7 +674,7 @@ void rtp_timing_receiver_cleanup_handler(void *arg) {
   } else {
     nvll *new_entry = (nvll *)malloc(sizeof(nvll));
     if (new_entry) {
-      new_entry->name = strdup((const char *)&conn->client_ip_string);
+      new_entry->name = xstrdup((const char *)&conn->client_ip_string);
       new_entry->value = conn->local_to_remote_time_gradient;
       new_entry->next = config.gradients;
       config.gradients = new_entry;
@@ -678,13 +683,13 @@ void rtp_timing_receiver_cleanup_handler(void *arg) {
     }
   }
 
-  debug(4, "Cancel Timing Requester.");
+  debug_conn(4, conn, "Cancel Timing Requester.");
   pthread_cancel(conn->timer_requester);
   int oldState;
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
-  debug(4, "Join Timing Requester.");
+  debug_conn(4, conn, "Join Timing Requester.");
   pthread_join(conn->timer_requester, NULL);
-  debug(4, "Timing Receiver Cleanup Successful.");
+  debug_conn(4, conn, "Timing Receiver Cleanup Successful.");
   pthread_setcancelstate(oldState, NULL);
 }
 
@@ -696,8 +701,9 @@ void *rtp_timing_receiver(void *arg) {
 
   uint8_t packet[2048];
   ssize_t nread;
-  named_pthread_create(&conn->timer_requester, NULL, &rtp_timing_sender, arg, "ap1_tim_req_%d",
-                       conn->connection_number);
+  if (named_pthread_create(&conn->timer_requester, NULL, &rtp_timing_sender, arg, "ap1_tim_req_%d",
+                           conn->connection_number) != 0)
+    die("could not create the rtp_timing_sender thread.");
   //    struct timespec att;
   uint64_t distant_receive_time, distant_transmit_time, arrival_time, return_time;
   local_to_remote_time_jitter = 0;
@@ -746,7 +752,7 @@ void *rtp_timing_receiver(void *arg) {
   while (1) {
     nread = recv(conn->timing_socket, packet, sizeof(packet), 0);
     if (conn->udp_clock_is_initialised == 0) {
-      debug(2, "AP1 clock receiver thread: initialised.");
+      debug_conn(2, conn, "AP1 clock receiver thread: initialised.");
       local_to_remote_time_jitter = 0;
       local_to_remote_time_jitter_count = 0;
 
@@ -767,8 +773,8 @@ void *rtp_timing_receiver(void *arg) {
         if (packet[1] == 0xd3) { // timing reply
 
           return_time = arrival_time - conn->departure_time;
-          debug(2, "clock synchronisation request: return time is %8.3f milliseconds.",
-                0.000001 * return_time);
+          debug_conn(2, conn, "clock synchronisation request: return time is %8.3f milliseconds.",
+                     0.000001 * return_time);
 
           if (return_time < 200000000) { // must be less than 0.2 seconds
             // distant_receive_time =
@@ -798,8 +804,9 @@ void *rtp_timing_receiver(void *arg) {
             if (distant_transmit_time >= distant_receive_time)
               remote_processing_time = distant_transmit_time - distant_receive_time;
             else {
-              debug(1, "Yikes: distant_transmit_time is before distant_receive_time; remote "
-                       "processing time set to zero.");
+              debug_conn(1, conn,
+                         "Yikes: distant_transmit_time is before distant_receive_time; remote "
+                         "processing time set to zero.");
             }
             // debug(1,"Return trip time: %" PRIu64 " nS, remote processing time: %" PRIu64 "
             // nS.",return_time, remote_processing_time);
@@ -807,7 +814,7 @@ void *rtp_timing_receiver(void *arg) {
             if (remote_processing_time < return_time)
               return_time -= remote_processing_time;
             else
-              debug(1, "Remote processing time greater than return time -- ignored.");
+              debug_conn(1, conn, "Remote processing time greater than return time -- ignored.");
 
             int cc;
             // debug(1, "time ping history is %d entries.", time_ping_history);
@@ -818,7 +825,8 @@ void *rtp_timing_receiver(void *arg) {
               //                  conn->time_pings[cc].dispersion * pow(2.14,
               //                  1.0/conn->time_ping_count);
               if (conn->time_pings[cc].dispersion > UINT64_MAX / dispersion_factor)
-                debug(1, "dispersion factor is too large at %" PRIu64 ".", dispersion_factor);
+                debug_conn(1, conn, "dispersion factor is too large at %" PRIu64 ".",
+                           dispersion_factor);
               else
                 conn->time_pings[cc].dispersion =
                     (conn->time_pings[cc].dispersion * dispersion_factor) /
@@ -937,8 +945,8 @@ void *rtp_timing_receiver(void *arg) {
                 conn->local_to_remote_time_gradient = mtl / mbl;
               else {
                 // conn->local_to_remote_time_gradient = 1.0;
-                debug(1, "mbl is zero. Drift remains at %.2f ppm.",
-                      (conn->local_to_remote_time_gradient - 1.0) * 1000000);
+                debug_conn(1, conn, "mbl is zero. Drift remains at %.2f ppm.",
+                           (conn->local_to_remote_time_gradient - 1.0) * 1000000);
               }
 
               // scale the numbers back up
@@ -950,8 +958,8 @@ void *rtp_timing_receiver(void *arg) {
               conn->local_to_remote_time_difference_measurement_time = xbf;
 
             } else {
-              debug(3, "not enough samples to estimate drift -- remaining at %.2f ppm.",
-                    (conn->local_to_remote_time_gradient - 1.0) * 1000000);
+              debug_conn(3, conn, "not enough samples to estimate drift -- remaining at %.2f ppm.",
+                         (conn->local_to_remote_time_gradient - 1.0) * 1000000);
               // conn->local_to_remote_time_gradient = 1.0;
             }
             // debug(1,"local to remote time gradient is %12.2f ppm, based on %d
@@ -959,26 +967,27 @@ void *rtp_timing_receiver(void *arg) {
             // debug(1,"ntp set offset and measurement time"); // iin PTP terms, this is the
             // local-to-network offset and the local measurement time
           } else {
-            debug(1,
-                  "Time ping turnaround time: %" PRIu64
-                  " ns -- it looks like a timing ping was lost.",
-                  return_time);
+            debug_conn(1, conn,
+                       "Time ping turnaround time: %" PRIu64
+                       " ns -- it looks like a timing ping was lost.",
+                       return_time);
           }
         } else {
-          debug(1, "Timing port -- Unknown RTP packet of type 0x%02X length %zd.", packet[1],
-                nread);
+          debug_conn(1, conn, "Timing port -- Unknown RTP packet of type 0x%02X length %zd.",
+                     packet[1], nread);
         }
       } else {
-        debug(3, "Timing Receiver Thread -- dropping incoming packet to simulate a bad network.");
+        debug_conn(3, conn,
+                   "Timing Receiver Thread -- dropping incoming packet to simulate a bad network.");
       }
     } else {
-      debug(1, "Timing receiver -- error receiving a packet.");
+      debug_conn(1, conn, "Timing receiver -- error receiving a packet.");
     }
   }
 
-  debug(1, "Timing Receiver RTP thread \"normal\" exit -- this can't happen. Hah!");
+  debug_conn(1, conn, "Timing Receiver RTP thread \"normal\" exit -- this can't happen. Hah!");
   pthread_cleanup_pop(0); // don't execute anything here.
-  debug(2, "Timing Receiver RTP thread exit.");
+  debug_conn(2, (rtsp_conn_info *)arg, "Timing Receiver RTP thread exit.");
   pthread_exit(NULL);
 }
 
@@ -994,7 +1003,7 @@ void rtp_setup(SOCKADDR *local, SOCKADDR *remote, uint16_t cport, uint16_t tport
          "SETUP call?");
   else {
 
-    debug(3, "rtp_setup: cport=%d tport=%d.", cport, tport);
+    debug_conn(3, conn, "rtp_setup: cport=%d tport=%d.", cport, tport);
 
     // print out what we know about the client
     void *client_addr = NULL, *self_addr = NULL;
@@ -1030,8 +1039,8 @@ void rtp_setup(SOCKADDR *local, SOCKADDR *remote, uint16_t cport, uint16_t tport
     inet_ntop(conn->connection_ip_family, self_addr, conn->self_ip_string,
               sizeof(conn->self_ip_string));
 
-    debug(2, "Connection %d: SETUP -- Connection from %s to self at %s.", conn->connection_number,
-          conn->client_ip_string, conn->self_ip_string);
+    debug_conn(2, conn, "SETUP -- Connection from %s to self at %s.", conn->client_ip_string,
+               conn->self_ip_string);
 
     // set up a the record of the remote's control socket
     struct addrinfo hints;
@@ -1088,8 +1097,8 @@ void rtp_setup(SOCKADDR *local, SOCKADDR *remote, uint16_t cport, uint16_t tport
     conn->local_audio_port = bind_UDP_port(conn->connection_ip_family, conn->self_ip_string,
                                            conn->self_scope_id, &conn->audio_socket);
 
-    debug(3, "listening for audio, control and timing on ports %d, %d, %d.", conn->local_audio_port,
-          conn->local_control_port, conn->local_timing_port);
+    debug_conn(3, conn, "listening for audio, control and timing on ports %d, %d, %d.",
+               conn->local_audio_port, conn->local_control_port, conn->local_timing_port);
 
     conn->anchor_rtptime = 0;
 
@@ -1119,7 +1128,7 @@ int have_ntp_timing_information(rtsp_conn_info *conn) {
 int frame_to_ntp_local_time(uint32_t timestamp, uint64_t *time, rtsp_conn_info *conn) {
   // a zero result is good
   if (conn->anchor_remote_info_is_valid == 0)
-    debug(1, "no anchor information");
+    debug_conn(1, conn, "no anchor information");
   pthread_mutex_lock(&conn->reference_time_mutex);
   int result = -1;
   if (conn->anchor_remote_info_is_valid != 0) {
@@ -1183,7 +1192,7 @@ void rtp_request_resend(seq_t first, uint32_t count, rtsp_conn_info *conn) {
 #ifdef CONFIG_AIRPLAY_2
     if (conn->airplay_type == ap_2) {
       if (conn->ap2_remote_control_socket_addr_length == 0) {
-        debug(2, "No remote socket -- skipping the resend");
+        debug_conn(2, conn, "No remote socket -- skipping the resend");
         return; // hack
       }
       req[1] = 0xD5; // Airplay 2 'resend'
@@ -1214,7 +1223,7 @@ void rtp_request_resend(seq_t first, uint32_t count, rtsp_conn_info *conn) {
         if (conn->airplay_type == ap_2) {
           if (setsockopt(conn->ap2_control_socket, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeout,
                          sizeof(timeout)) < 0)
-            debug(1, "Can't set timeout on resend request socket.");
+            debug_conn(1, conn, "Can't set timeout on resend request socket.");
           response = sendto(conn->ap2_control_socket, req, sizeof(req), 0,
                             (struct sockaddr *)&conn->ap2_remote_control_socket_addr,
                             conn->ap2_remote_control_socket_addr_length);
@@ -1222,7 +1231,7 @@ void rtp_request_resend(seq_t first, uint32_t count, rtsp_conn_info *conn) {
 #endif
           if (setsockopt(conn->control_socket, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeout,
                          sizeof(timeout)) < 0)
-            debug(1, "Can't set timeout on resend request socket.");
+            debug_conn(1, conn, "Can't set timeout on resend request socket.");
           socklen_t msgsize = sizeof(struct sockaddr_in);
 #ifdef AF_INET6
           if (conn->rtp_client_control_socket.SAFAMILY == AF_INET6) {
@@ -1238,24 +1247,26 @@ void rtp_request_resend(seq_t first, uint32_t count, rtsp_conn_info *conn) {
         if (response == -1) {
           char em[1024];
           strerror_r(errno, em, sizeof(em));
-          debug(2, "Error %d using sendto to request a resend: \"%s\".", errno, em);
+          debug_conn(2, conn, "Error %d using sendto to request a resend: \"%s\".", errno, em);
           conn->rtp_time_of_last_resend_request_error_ns = time_of_sending_ns;
         } else {
           conn->rtp_time_of_last_resend_request_error_ns = 0;
         }
 
       } else {
-        debug(3, "Dropping resend request packet to simulate a bad network. Backing off for 0.3 "
-                 "second.");
+        debug_conn(3, conn,
+                   "Dropping resend request packet to simulate a bad network. Backing off for 0.3 "
+                   "second.");
         conn->rtp_time_of_last_resend_request_error_ns = time_of_sending_ns;
       }
     } else {
-      debug(1,
-            "Suppressing a resend request due to a resend sendto error in the last 0.3 seconds.");
+      debug_conn(
+          1, conn,
+          "Suppressing a resend request due to a resend sendto error in the last 0.3 seconds.");
     }
   } else {
     // if (!request_sent) {
-    debug(2, "rtp_request_resend called without active stream!");
+    debug_conn(2, conn, "rtp_request_resend called without active stream!");
     //  request_sent = 1;
     //}
   }
@@ -1310,8 +1321,7 @@ void note_ptp_rtp_timestamp(rtsp_conn_info *conn, uint32_t timestamp) {
   // call this with the timestamp of each audio block as it is passed to the player
   int rc = pthread_mutex_lock(&conn->reference_time_mutex);
   if (rc != 0) {
-    debug(1, "Connection %d: note_ptp_rtp_timestamp can not lock reference_time_mutex: error %d.",
-          conn->connection_number, rc);
+    debug_conn(1, conn, "note_ptp_rtp_timestamp can not lock reference_time_mutex: error %d.", rc);
     return;
   }
   pthread_cleanup_push(mutex_unlock, (void *)&conn->reference_time_mutex);
@@ -1327,8 +1337,7 @@ void set_ptp_anchor_info(rtsp_conn_info *conn, uint64_t clock_id, uint32_t rtpti
                          uint64_t networktime) {
   int rc = pthread_mutex_lock(&conn->reference_time_mutex);
   if (rc != 0) {
-    debug(1, "Connection %d: set_ptp_anchor_info can not lock reference_time_mutex: error %d.",
-          conn->connection_number, rc);
+    debug_conn(1, conn, "set_ptp_anchor_info can not lock reference_time_mutex: error %d.", rc);
     return;
   }
   pthread_cleanup_push(mutex_unlock, (void *)&conn->reference_time_mutex);
@@ -1339,18 +1348,18 @@ void set_ptp_anchor_info(rtsp_conn_info *conn, uint64_t clock_id, uint32_t rtpti
     int32_t frame_difference = rtptime - conn->anchor_rtptime;
     double time_difference_in_frames = (1.0 * time_difference * conn->input_rate) / 1000000000;
     double frame_change = frame_difference - time_difference_in_frames;
-    debug(3,
-          "Connection %d: set_ptp_anchor_info: clock: %" PRIx64 ", rtptime: %" PRIu32
-          ", networktime: %" PRIx64 ", frame adjustment: %7.3f.",
-          conn->connection_number, clock_id, rtptime, networktime, frame_change);
+    debug_conn(3, conn,
+               "set_ptp_anchor_info: clock: %" PRIx64 ", rtptime: %" PRIu32
+               ", networktime: %" PRIx64 ", frame adjustment: %7.3f.",
+               clock_id, rtptime, networktime, frame_change);
   } else {
-    debug(2,
-          "Connection %d: set_ptp_anchor_info: clock: %" PRIx64 ", rtptime: %" PRIu32
-          ", networktime: %" PRIx64 ".",
-          conn->connection_number, clock_id, rtptime, networktime);
+    debug_conn(2, conn,
+               "set_ptp_anchor_info: clock: %" PRIx64 ", rtptime: %" PRIu32
+               ", networktime: %" PRIx64 ".",
+               clock_id, rtptime, networktime);
   }
   if (conn->anchor_clock != clock_id) {
-    debug(2, "Connection %d: Set Anchor Clock: %" PRIx64 ".", conn->connection_number, clock_id);
+    debug_conn(2, conn, "Set Anchor Clock: %" PRIx64 ".", clock_id);
   }
   // debug(1,"set anchor info clock: %" PRIx64", rtptime: %u, networktime: %" PRIx64 ".", clock_id,
   // rtptime, networktime);
@@ -1364,12 +1373,12 @@ void set_ptp_anchor_info(rtsp_conn_info *conn, uint64_t clock_id, uint32_t rtpti
        (conn->anchor_time != networktime))) {
     uint64_t master_clock_id = 0;
     ptp_get_clock_info(&master_clock_id, NULL, NULL, NULL, NULL);
-    debug(1,
-          "Connection %d: Note: anchor parameters have changed. Old clock: %" PRIx64
-          ", rtptime: %u, networktime: %" PRIu64 ". New clock: %" PRIx64
-          ", rtptime: %u, networktime: %" PRIu64 ". Current master clock: %" PRIx64 ".",
-          conn->connection_number, conn->anchor_clock, conn->anchor_rtptime, conn->anchor_time,
-          clock_id, rtptime, networktime, master_clock_id);
+    debug_conn(1, conn,
+               "Note: anchor parameters have changed. Old clock: %" PRIx64
+               ", rtptime: %u, networktime: %" PRIu64 ". New clock: %" PRIx64
+               ", rtptime: %u, networktime: %" PRIu64 ". Current master clock: %" PRIx64 ".",
+               conn->anchor_clock, conn->anchor_rtptime, conn->anchor_time, clock_id, rtptime,
+               networktime, master_clock_id);
   }
 
   if ((clock_id == conn->anchor_clock) &&
@@ -1378,10 +1387,9 @@ void set_ptp_anchor_info(rtsp_conn_info *conn, uint64_t clock_id, uint32_t rtpti
     int64_t last_anchor_validity_duration = time_now - conn->last_anchor_validity_start_time;
     if (last_anchor_validity_duration < 5000000000) {
       if (conn->airplay_stream_type == buffered_stream)
-        debug(2,
-              "Connection %d: Note: anchor parameters have changed before clock %" PRIx64
-              " has stabilised.",
-              conn->connection_number, clock_id);
+        debug_conn(2, conn,
+                   "Note: anchor parameters have changed before clock %" PRIx64 " has stabilised.",
+                   clock_id);
     }
   }
 
@@ -1414,7 +1422,7 @@ void set_ptp_anchor_info(rtsp_conn_info *conn, uint64_t clock_id, uint32_t rtpti
     conn->rtp_timestamp_extension_reference_is_valid = 1;
   }
   pthread_cleanup_pop(1); // unlock the mutex
-  debug(2, "set_ptp_anchor_info done.");
+  debug_conn(2, conn, "set_ptp_anchor_info done.");
 }
 
 int long_time_notifcation_done = 0;
@@ -1423,11 +1431,10 @@ uint64_t previous_offset = 0;
 uint64_t previous_clock_id = 0;
 
 void reset_ptp_anchor_info(rtsp_conn_info *conn) {
-  debug(2, "Connection %d: Clear anchor information.", conn->connection_number);
+  debug_conn(2, conn, "Clear anchor information.");
   int rc = pthread_mutex_lock(&conn->reference_time_mutex);
   if (rc != 0)
-    debug(1, "Connection %d: reset_ptp_anchor_info can not lock reference_time_mutex: error %d.",
-          conn->connection_number, rc);
+    debug_conn(1, conn, "reset_ptp_anchor_info can not lock reference_time_mutex: error %d.", rc);
   conn->anchor_remote_info_is_valid = 0;
   conn->rtp_timestamp_extension_reference_is_valid = 0;
   if (rc == 0)
@@ -1459,19 +1466,19 @@ static int get_ptp_anchor_local_time_info_extended(rtsp_conn_info *conn,
         int64_t time_since_sample = time_now - actual_time_of_sample;
         if (time_since_sample > 300000000000L) {
           if (long_time_notifcation_done == 0) {
-            debug(1, "The last PTP timing sample is pretty old: %f seconds.",
-                  0.000000001 * time_since_sample);
+            debug_conn(1, conn, "The last PTP timing sample is pretty old: %f seconds.",
+                       0.000000001 * time_since_sample);
             long_time_notifcation_done = 1;
           }
         } else if ((time_since_sample < 2000000000) && (long_time_notifcation_done != 0)) {
-          debug(1, "The last PTP timing sample is no longer too old: %f seconds.",
-                0.000000001 * time_since_sample);
+          debug_conn(1, conn, "The last PTP timing sample is no longer too old: %f seconds.",
+                     0.000000001 * time_since_sample);
           long_time_notifcation_done = 0;
         }
         
         if (actual_clock_id != conn->anchor_clock) {
-          debug(1, "clock change from: %" PRIx64 " to: %" PRIx64 ".",
-                conn->anchor_clock, actual_clock_id);
+          debug_conn(1, conn, "clock change from: %" PRIx64 " to: %" PRIx64 ".", conn->anchor_clock,
+                     actual_clock_id);
           conn->anchor_time = conn->anchor_time - clock_change_offset;
           conn->anchor_clock = actual_clock_id;        
         }
@@ -1492,45 +1499,42 @@ static int get_ptp_anchor_local_time_info_extended(rtsp_conn_info *conn,
     if ((clock_status_t)response != conn->clock_status) {
       switch (response) {
       case clock_ok:
-        debug(2, "Connection %d: NQPTP master clock %" PRIx64 ".", conn->connection_number,
-              actual_clock_id);
+        debug_conn(2, conn, "NQPTP master clock %" PRIx64 ".", actual_clock_id);
         break;
       case clock_not_ready:
-        debug(2, "Connection %d: NQPTP master clock %" PRIx64 " is available but not ready.",
-              conn->connection_number, actual_clock_id);
+        debug_conn(2, conn, "NQPTP master clock %" PRIx64 " is available but not ready.",
+                   actual_clock_id);
         break;
       case clock_service_unavailable:
-        debug(1, "Connection %d: NQPTP clock is not available.", conn->connection_number);
+        debug_conn(1, conn, "NQPTP clock is not available.");
         warn("Can't access the NQPTP clock. Is NQPTP running?");
         break;
       case clock_access_error:
-        debug(2, "Connection %d: Error accessing the NQPTP clock interface.",
-              conn->connection_number);
+        debug_conn(2, conn, "Error accessing the NQPTP clock interface.");
         break;
       case clock_data_unavailable:
-        debug(1, "Connection %d: Can not access NQPTP clock information.", conn->connection_number);
+        debug_conn(1, conn, "Can not access NQPTP clock information.");
         break;
       case clock_no_master:
-        debug(2, "Connection %d: No NQPTP master clock.", conn->connection_number);
+        debug_conn(2, conn, "No NQPTP master clock.");
         break;
       case clock_no_anchor_info:
-        debug(2, "Connection %d: Awaiting clock anchor information.", conn->connection_number);
+        debug_conn(2, conn, "Awaiting clock anchor information.");
         break;
       case clock_version_mismatch:
-        debug(2, "Connection %d: NQPTP clock interface mismatch.", conn->connection_number);
+        debug_conn(2, conn, "NQPTP clock interface mismatch.");
         warn(
             "This version of Shairport Sync is not compatible with the installed version of NQPTP. "
             "Please update.");
         break;
       case clock_not_synchronised:
-        debug(1, "Connection %d: NQPTP clock is not synchronised.", conn->connection_number);
+        debug_conn(1, conn, "NQPTP clock is not synchronised.");
         break;
       case clock_not_valid:
-        debug(2, "Connection %d: NQPTP clock information is not valid.", conn->connection_number);
+        debug_conn(2, conn, "NQPTP clock information is not valid.");
         break;
       default:
-        debug(1, "Connection %d: NQPTP clock reports an unrecognised status: %u.",
-              conn->connection_number, response);
+        debug_conn(1, conn, "NQPTP clock reports an unrecognised status: %u.", response);
         break;
       }
       conn->clock_status = response;
@@ -1585,7 +1589,7 @@ int frame_to_ptp_local_time(uint32_t timestamp, uint64_t *time, rtsp_conn_info *
     *time = ltime;
     result = 0;
   } else {
-    debug(4, "frame_to_ptp_local_time can't get anchor local time information");
+    debug_conn(4, conn, "frame_to_ptp_local_time can't get anchor local time information");
   }
   return result;
 }
@@ -1602,17 +1606,16 @@ int local_ptp_time_to_frame(uint64_t time, uint32_t *frame, rtsp_conn_info *conn
     *frame = (uint32_t)(anchor_rtptime_extended + frame_difference);
     result = 0;
   } else {
-    debug(2, "local_ptp_time_to_frame can't get anchor local time information");
+    debug_conn(2, conn, "local_ptp_time_to_frame can't get anchor local time information");
   }
   return result;
 }
 
 void rtp_ap2_control_handler_cleanup_handler(void *arg) {
   rtsp_conn_info *conn = (rtsp_conn_info *)arg;
-  debug(2, "Connection %d: AP2 Control Receiver Cleanup.", conn->connection_number);
+  debug_conn(2, conn, "AP2 Control Receiver Cleanup.");
   safe_socket_close(&conn->ap2_control_socket);
-  debug(2, "Connection %d: UDP control port %u closed.", conn->connection_number,
-        conn->local_ap2_control_port);
+  debug_conn(2, conn, "UDP control port %u closed.", conn->local_ap2_control_port);
   conn->ap2_remote_control_socket_addr_length =
       0; // indicates to the control receiver thread that the socket address need to be
          // recreated (needed for resend requests in the realtime mode)
@@ -1620,7 +1623,7 @@ void rtp_ap2_control_handler_cleanup_handler(void *arg) {
 
 void rtp_ap2_control_receiver_stop(rtsp_conn_info *conn) {
   if (conn->rtp_ap2_control_thread_started != 0) {
-    debug(2, "Connection %d: Delete AirPlay 2 Control thread", conn->connection_number);
+    debug_conn(2, conn, "Delete AirPlay 2 Control thread");
     pthread_cancel(conn->rtp_ap2_control_thread);
     pthread_join(conn->rtp_ap2_control_thread, NULL);
     conn->rtp_ap2_control_thread_started = 0;
@@ -1668,26 +1671,31 @@ int32_t decipher_player_put_packet(uint8_t *ciphered_audio_alt, ssize_t nread,
           nonce,
           conn->session_key); // *k
       if (response != 0) {
-        debug(3, "Error decrypting an audio packet.");
+        // A packet that fails authentication was not made by the sender: it must not reach the
+        // player, where it would take the place of a real block and could move the buffer pointers.
+        debug_conn(2, conn, "Error decrypting an audio packet -- dropped.");
+        return -1;
       }
       // now pass it in to the regular processing chain
 
       unsigned long long max_int = INT_MAX; // put in the right format
       if (new_payload_length > max_int)
-        debug(1, "Madly long payload length!");
+        debug_conn(1, conn, "Madly long payload length!");
       int plen = new_payload_length; //
       // debug(1,"                                                        Write packet to buffer %d,
       // timestamp %u.", sequence_number, timestamp);
       player_put_packet(ALAC_44100_S16_2, sequence_number, timestamp, m, plen, 0, 0,
                         conn, sequence_number); // 0 = no mute, 0 = non discontinuous
     } else {
-      debug(4, "No session key, so the audio packet of %zd bytes can not be deciphered -- skipped.",
-            nread);
+      debug_conn(
+          4, conn,
+          "No session key, so the audio packet of %zd bytes can not be deciphered -- skipped.",
+          nread);
       debug_print_buffer(4, ciphered_audio_alt, nread);
     }
     return sequence_number;
   } else {
-    debug(1, "packet was too small -- ignored");
+    debug_conn(1, conn, "packet was too small -- ignored");
     return -1;
   }
 }
@@ -1717,26 +1725,26 @@ void *rtp_ap2_control_receiver(void *arg) {
     if (conn->udp_clock_is_initialised == 0) {
       packet_number = 0;
       conn->udp_clock_is_initialised = 1;
-      debug(2, "AP2 Realtime Clock receiver initialised.");
+      debug_conn(2, conn, "AP2 Realtime Clock receiver initialised.");
     }
 
     // debug(1,"Connection %d: AP2 Control Packet received.", conn->connection_number);
 
     if (nread >= 28) { // must have at least 28 bytes for the timing information
       if ((time_since_start < 2000000) && ((packet[0] & 0x10) == 0)) {
-        debug(1,
-              "Dropping what looks like a (non-sentinel) packet left over from a previous session "
-              "at %f ms.",
-              0.000001 * time_since_start);
+        debug_conn(1, conn,
+                   "Dropping what looks like a (non-sentinel) packet left over from a previous "
+                   "session at %f ms.",
+                   0.000001 * time_since_start);
       } else {
         packet_number++;
         // debug(1,"AP2 Packet %" PRIu64 ".", packet_number);
 
         if (packet_number == 1) {
           if ((packet[0] & 0x10) != 0) {
-            debug(2, "First packet is a sentinel packet.");
+            debug_conn(2, conn, "First packet is a sentinel packet.");
           } else {
-            debug(2, "First packet is a not a sentinel packet!");
+            debug_conn(2, conn, "First packet is a not a sentinel packet!");
           }
         }
         // debug(1,"rtp_ap2_control_receiver coded: %u, %u", packet[0], packet[1]);
@@ -1770,8 +1778,8 @@ void *rtp_ap2_control_receiver(void *arg) {
               // this updates the anchor information contained in the packet
               int32_t stream_specified_latency = frame_2 - frame_1; // this is the latency expected
               if (stream_specified_latency != 77175)
-                debug(1, "Stream-specified latency is %d frames. Normally it is 77175.",
-                      stream_specified_latency);
+                debug_conn(1, conn, "Stream-specified latency is %d frames. Normally it is 77175.",
+                           stream_specified_latency);
               int32_t net_source_latency =
                   stream_specified_latency + ap2_realttime_stream_latency_fudge_factor;
 
@@ -1814,8 +1822,7 @@ void *rtp_ap2_control_receiver(void *arg) {
                                   frame_1 - ap2_realttime_stream_latency_fudge_factor,
                                   remote_packet_time_ns);
               if (conn->anchor_clock != clock_id) {
-                debug(2, "Connection %d: Change Anchor Clock: %" PRIx64 ".",
-                      conn->connection_number, clock_id);
+                debug_conn(2, conn, "Change Anchor Clock: %" PRIx64 ".", clock_id);
               }
 
             } break;
@@ -1827,16 +1834,15 @@ void *rtp_ap2_control_receiver(void *arg) {
             default: {
               char *packet_in_hex_cstring =
                   debug_malloc_hex_cstring(packet, nread); // remember to free this afterwards
-              debug(1,
-                    "AP2 Control Receiver Packet of first byte 0x%02X, type 0x%02X length %zd "
-                    "received: "
-                    "\"%s\".",
-                    packet[0], packet[1], nread, packet_in_hex_cstring);
+              debug_conn(1, conn,
+                         "AP2 Control Receiver Packet of first byte 0x%02X, type 0x%02X length %zd "
+                         "received: \"%s\".",
+                         packet[0], packet[1], nread, packet_in_hex_cstring);
               free(packet_in_hex_cstring);
             } break;
             }
           } else {
-            debug(1, "AP2 Control Receiver -- dropping a packet.");
+            debug_conn(1, conn, "AP2 Control Receiver -- dropping a packet.");
           }
         }
       }
@@ -1844,36 +1850,31 @@ void *rtp_ap2_control_receiver(void *arg) {
       if (nread == -1) {
         if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) {
           if (conn->airplay_stream_type == realtime_stream) {
-            debug(1,
-                  "Connection %d: no control packets for the last 7 seconds -- resetting anchor "
-                  "info",
-                  conn->connection_number);
+            debug_conn(1, conn,
+                       "no control packets for the last 7 seconds -- resetting anchor info");
             reset_ptp_anchor_info(conn);
             packet_number = 0; // start over in allowing the packet to set anchor information
           }
         } else {
-          debug(2, "Connection %d: AP2 Control Receiver -- error %d receiving a packet.",
-                conn->connection_number, errno);
+          debug_conn(2, conn, "AP2 Control Receiver -- error %d receiving a packet.", errno);
         }
       } else {
-        debug(2, "Connection %d: AP2 Control Receiver -- malformed packet, %zd bytes long.",
-              conn->connection_number, nread);
+        debug_conn(2, conn, "AP2 Control Receiver -- malformed packet, %zd bytes long.", nread);
       }
     }
   }
-  debug(1, "AP2 Control RTP thread \"normal\" exit -- this can't happen. Hah!");
+  debug_conn(1, conn, "AP2 Control RTP thread \"normal\" exit -- this can't happen. Hah!");
   pthread_cleanup_pop(1);
-  debug(1, "AP2 Control RTP thread exit.");
+  debug_conn(1, (rtsp_conn_info *)arg, "AP2 Control RTP thread exit.");
   pthread_exit(NULL);
 }
 
 void rtp_realtime_audio_cleanup_handler(__attribute__((unused)) void *arg) {
   debug(2, "Realtime Audio Receiver Cleanup Start.");
   rtsp_conn_info *conn = (rtsp_conn_info *)arg;
-  debug(2, "Connection %d: closing realtime audio port %u", conn->connection_number,
-        conn->local_realtime_audio_port);
+  debug_conn(2, conn, "closing realtime audio port %u", conn->local_realtime_audio_port);
   safe_socket_close(&conn->realtime_audio_socket);
-  debug(2, "Realtime Audio Receiver Cleanup Done.");
+  debug_conn(2, conn, "Realtime Audio Receiver Cleanup Done.");
 }
 
 void *rtp_realtime_audio_receiver(void *arg) {
@@ -1924,14 +1925,14 @@ void *rtp_realtime_audio_receiver(void *arg) {
               last_seqno = seqno; // reset warning...
             }
           } else {
-            debug(1, "Realtime Audio Receiver -- bad packet dropped.");
+            debug_conn(1, conn, "Realtime Audio Receiver -- bad packet dropped.");
           }
         }
       } else {
-        debug(3, "Realtime Audio Receiver -- dropping a packet.");
+        debug_conn(3, conn, "Realtime Audio Receiver -- dropping a packet.");
       }
     } else {
-      debug(1, "Realtime Audio Receiver -- error receiving a packet.");
+      debug_conn(1, conn, "Realtime Audio Receiver -- error receiving a packet.");
     }
   }
   pthread_cleanup_pop(0); // don't execute anything here.

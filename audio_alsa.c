@@ -288,12 +288,12 @@ static int get_permissible_configuration_settings() {
                    "will be used.");
           for (c = 3; c <= 8; c++)
             config.channel_set &=
-                ~(1 << c); // the pi built-in jack DAC can't accommodate this number of channels
+                ~(1u << c); // the pi built-in jack DAC can't accommodate this number of channels
         }
         for (c = 1; c <= 8; c++) {
           // if it's in the channel set -- either due to a setting in the configuration file or by
           // default, check it...
-          if ((config.channel_set & (1 << c)) != 0) {
+          if ((config.channel_set & (1u << c)) != 0) {
             snd_pcm_hw_free(temporary_alsa_handle); // remove any previous configurations
             ret = snd_pcm_hw_params_any(temporary_alsa_handle, local_alsa_params);
             if (ret < 0)
@@ -307,7 +307,7 @@ static int get_permissible_configuration_settings() {
               // the device can't handle this number of channels
               debug(4, "\"%s\" can not handle %u channels.", alsa_out_dev, c);
               config.channel_set &=
-                  ~(1 << c); // the alsa device can't accommodate this number of channels
+                  ~(1u << c); // the alsa device can't accommodate this number of channels
             }
           }
         }

@@ -92,7 +92,7 @@ int update_string_record_with_data(char **str, const char *data, size_t length) 
     if ((data == NULL) || (length == 0))
       *str = NULL;
     else
-      *str = strndup(data, length);
+      *str = xstrndup(data, length);
   }
   return changed;
 }
@@ -178,7 +178,7 @@ void _metadata_hub_modify_prolog(const char *filename, const int linenumber) {
     if (last_metadata_hub_modify_prolog_file) {
       free(last_metadata_hub_modify_prolog_file);
     }
-    last_metadata_hub_modify_prolog_file = strdup(filename);
+    last_metadata_hub_modify_prolog_file = xstrdup(filename);
     last_metadata_hub_modify_prolog_line = linenumber;
     // debug(3, "Metadata_hub write lock acquired.");
   }

@@ -239,8 +239,9 @@ enum am_state activity_status() { return (state); }
 
 void activity_monitor_start() {
   // debug(1,"activity_monitor_start");
-  named_pthread_create(&activity_monitor_thread, NULL, activity_monitor_thread_code, NULL,
-                       "activity_mon");
+  if (named_pthread_create(&activity_monitor_thread, NULL, activity_monitor_thread_code, NULL,
+                           "activity_mon") != 0)
+    die("could not create the activity_monitor_thread_code thread.");
   activity_monitor_running = 1;
 }
 

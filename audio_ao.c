@@ -148,13 +148,13 @@ static int configure(int32_t requested_encoded_format, char **channel_map) {
     ao_output_format.byte_format = format_info->byte_format;
     switch (CHANNELS_FROM_ENCODED_FORMAT(current_encoded_output_format)) {
     case 2:
-      ao_output_format.matrix = strdup("L,R");
+      ao_output_format.matrix = xstrdup("L,R");
       break;
     case 6:
-      ao_output_format.matrix = strdup("L,R,C,LFE,BR,BL");
+      ao_output_format.matrix = xstrdup("L,R,C,LFE,BR,BL");
       break;
     case 8:
-      ao_output_format.matrix = strdup("L,R,C,LFE,BR,BL,SL,SR");
+      ao_output_format.matrix = xstrdup("L,R,C,LFE,BR,BL,SL,SR");
       break;
     default:
       break;

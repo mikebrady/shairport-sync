@@ -530,9 +530,8 @@ int config_set_lookup_bool(config_t *cfg, const char *where, int *dst);
 int check_string_or_list_setting(config_setting_t *setting, const char *item);
 int check_int_or_list_setting(config_setting_t *setting, const int item);
 
-unsigned int config_get_string_settings_as_string_array(config_setting_t *setting,
-                                                        const char ***result);
-unsigned int config_get_int_settings_as_int_array(config_setting_t *setting, int **result);
+int config_get_string_settings_as_string_array(config_setting_t *setting, const char ***result);
+int config_get_int_settings_as_int_array(config_setting_t *setting, int **result);
 
 APST_t string_to_service_type(const char *parameter, const char *setting_name);
 void service_type_to_string(APST_t service_type, char *string_space);
@@ -572,6 +571,19 @@ int string_update_with_size(char **str, int *flag, char *s, size_t len);
 
 // from https://stackoverflow.com/questions/13663617/memdup-function-in-c, with thanks
 void *memdup(const void *mem, size_t size);
+
+// Allocation functions that never return NULL: if the memory can't be allocated, they die().
+// Use them where a failure can't be handled sensibly anyway. Not for use in a forked child.
+void *xmalloc(size_t size);
+void *xcalloc(size_t count, size_t size);
+void *xrealloc(void *ptr, size_t size);
+char *xstrdup(const char *s);
+char *xstrndup(const char *s, size_t n);
+void *xmemdup(const void *mem, size_t size);
+
+// Write all of count bytes, carrying on after short writes and interruptions, and waiting for
+// room if the descriptor is non-blocking. Returns count, or -1 (with errno set) on an error.
+ssize_t write_all(int fd, const void *buf, size_t count);
 
 int bind_socket_and_port(int type, int ip_family, const char *self_ip_address, uint32_t scope_id,
                          uint16_t *port, int *sock);

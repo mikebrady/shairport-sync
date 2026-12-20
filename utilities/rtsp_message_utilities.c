@@ -27,7 +27,11 @@
 #include "rtsp_message_utilities.h"
 #include "../common.h"
 #include "../rtsp.h"
+#include <errno.h>
 #include <inttypes.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,8 +91,8 @@ int msg_add_header(rtsp_message *msg, char *name, char *value) {
     return 1;
   }
 
-  msg->name[msg->nheaders] = strdup(name);
-  msg->value[msg->nheaders] = strdup(value);
+  msg->name[msg->nheaders] = xstrdup(name);
+  msg->value[msg->nheaders] = xstrdup(value);
   msg->nheaders++;
 
   return 0;
@@ -160,6 +164,10 @@ void msg_free(rtsp_message **msgh) {
   pthread_mutex_unlock(&reference_counter_lock);
 }
 
+// The largest RTSP request content that will be accepted. This is a local limit, not one set by
+// the protocol; it's well above the largest content seen (e.g. cover art).
+#define RTSP_REQUEST_CONTENT_LIMIT (32L * 1024L * 1024L)
+
 int msg_handle_line(rtsp_message **pmsg, char *line) {
   rtsp_message *msg = *pmsg;
 
@@ -206,9 +214,22 @@ int msg_handle_line(rtsp_message **pmsg, char *line) {
     return -1;
   } else {
     char *cl = msg_get_header(msg, "Content-Length");
-    if (cl)
-      return atoi(cl);
-    else
+    if (cl) {
+      // the length comes from the client: accept only a plain, non-negative number of sensible
+      // size, so a bad one is answered with "400 Bad Request" instead of waiting for content
+      // that will never arrive
+      char *end = NULL;
+      errno = 0;
+      long length = strtol(cl, &end, 10);
+      while ((end != NULL) && ((*end == ' ') || (*end == '\t')))
+        end++;
+      if ((errno != 0) || (end == cl) || (end == NULL) || (*end != '\0') || (*cl == '-') ||
+          (*cl == '+') || (length < 0) || (length > RTSP_REQUEST_CONTENT_LIMIT)) {
+        debug(1, "invalid Content-Length: \"%s\".", cl);
+        goto fail;
+      }
+      return (int)length;
+    } else
       return 0;
   }
 
@@ -227,6 +248,23 @@ int rtsp_message_contains_plist(rtsp_message *message) {
       (strstr(message->content, "bplist00") == message->content))
     reply = 1;
   return reply;
+}
+
+int msg_set_plist_content(rtsp_conn_info *conn, rtsp_message *message, plist_t plist) {
+  char *bplist = NULL;
+  uint32_t bplist_length = 0;
+  // older versions of libplist return nothing from plist_to_bin, so check what it produced
+  plist_to_bin(plist, &bplist, &bplist_length);
+  if ((bplist == NULL) || (bplist_length == 0)) {
+    debug_conn(1, conn, "could not encode a binary plist for an RTSP message.");
+    free(bplist);
+    return -1;
+  }
+  free(message->content); // there shouldn't be any, but don't leak it if there is
+  message->content = bplist;
+  message->contentlength = bplist_length;
+  msg_add_header(message, "Content-Type", "application/x-apple-binary-plist");
+  return 0;
 }
 
 plist_t plist_from_rtsp_content(rtsp_message *message) {
@@ -271,12 +309,9 @@ void _debug_log_rtsp_message(rtsp_conn_info *conn, const char *filename, const i
   if (level > debug_level())
     return;
   if ((prompt) && (*prompt != '\0')) { // okay to pass NULL or an empty list...
-#ifdef CONFIG_AIRPLAY_2
     if (conn != NULL)
-      _debug(filename, linenumber, level, "Connection %d (\"%s\"): %s", conn->connection_number,
-             conn->ap2_client_name != NULL ? conn->ap2_client_name : "?", prompt);
+      _debug(filename, linenumber, level, "%s: %s", get_connection_description(conn), prompt);
     else
-#endif
       _debug(filename, linenumber, level, "%s", prompt);
   }
   _debug_print_msg_headers(conn, filename, linenumber, level, message);
@@ -307,3 +342,186 @@ void decodeAndLogPlist(int level, plist_t plist_to_log) {
   }
 }
 #endif
+
+// Returns a short description of a connection for use in debug() messages, e.g.
+//   Connection 12 (PTP, non-stream setup complete, "Mike's iPhone")
+// It gives the connection number, the type of the connection (PTP, NTP, RC, Classic or Unknown),
+// the connection's setup state and, if they are known, the name of the client or, failing that,
+// the client's IP address.
+// The returned string must not be free'd. It lives in storage that belongs to the calling thread
+// (POSIX thread-specific data), so it is safe to use from any thread, and it can be used up to
+// CONN_DESCRIPTION_SLOTS times in a single call before an earlier result is overwritten,
+// e.g. debug(1, "%s preempts %s.", ...(a), ...(b)).
+// Thread cancellation is disabled while the description is being made, so the function can not be
+// cancelled part-way through, whether or not any of the library calls it makes is a cancellation
+// point in the C library in use.
+// The client name is read from the connection without locking, so a thread should describe its
+// own connection, or one that it knows will not be torn down while it does so.
+#define CONN_DESCRIPTION_SLOTS 4
+#define CONN_DESCRIPTION_LENGTH 256
+#define CONN_DESCRIPTION_MAX_NAME_LENGTH 100
+
+typedef struct {
+  char descriptions[CONN_DESCRIPTION_SLOTS][CONN_DESCRIPTION_LENGTH];
+  unsigned int next_slot;
+} conn_description_buffers;
+
+static pthread_key_t conn_description_key;
+static pthread_once_t conn_description_key_once = PTHREAD_ONCE_INIT;
+
+static void conn_description_make_key(void) {
+  pthread_key_create(&conn_description_key, free); // each thread's buffers are free'd when it exits
+}
+
+#ifdef CONFIG_AIRPLAY_2
+// ap2_client_name can be replaced by the connection's own thread while other threads describe the
+// connection, so every change, and every read from another thread, holds ap2_client_name_lock.
+// Nothing else is locked while it's held. No cancellation points are reached while it's held.
+void set_ap2_client_name(rtsp_conn_info *conn, char *name) {
+  pthread_mutex_lock(&conn->ap2_client_name_lock);
+  char *old_name = conn->ap2_client_name;
+  conn->ap2_client_name = name;
+  pthread_mutex_unlock(&conn->ap2_client_name_lock);
+  free(old_name);
+}
+
+char *copy_ap2_client_name(rtsp_conn_info *conn, char *buf, size_t buf_size) {
+  char *response = NULL;
+  if ((buf != NULL) && (buf_size > 0)) {
+    pthread_mutex_lock(&conn->ap2_client_name_lock);
+    if (conn->ap2_client_name != NULL) {
+      snprintf(buf, buf_size, "%s", conn->ap2_client_name);
+      response = buf;
+    }
+    pthread_mutex_unlock(&conn->ap2_client_name_lock);
+  }
+  return response;
+}
+
+#endif
+static const char *build_connection_description(rtsp_conn_info *conn) {
+  pthread_once(&conn_description_key_once, conn_description_make_key);
+  conn_description_buffers *buffers = pthread_getspecific(conn_description_key);
+  if (buffers == NULL) {
+    buffers = calloc(1, sizeof(conn_description_buffers));
+    if (buffers == NULL)
+      return "Connection (no memory for the description)";
+    if (pthread_setspecific(conn_description_key, buffers) != 0) {
+      free(buffers);
+      return "Connection (could not store the description)";
+    }
+  }
+  char *description = buffers->descriptions[buffers->next_slot];
+  buffers->next_slot = (buffers->next_slot + 1) % CONN_DESCRIPTION_SLOTS;
+
+  if (conn == NULL) {
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection (none)");
+    return description;
+  }
+
+  const char *type;
+  switch (conn->airplay_stream_category) {
+  case ptp_stream:
+    type = "PTP";
+    break;
+  case ntp_stream:
+    type = "NTP";
+    break;
+  case remote_control_stream:
+    type = "RC";
+    break;
+  case classic_airplay_stream:
+    type = "Classic";
+    break;
+  default:
+    type = "Unknown";
+    break;
+  }
+
+  const char *state;
+  switch (conn->connection_state) {
+  case connection_setup_awaiting_initialisation:
+    state = "awaiting initialisation";
+    break;
+  case connection_setup_awaiting_stream_setup:
+    state = "non-stream setup complete";
+    break;
+  case connection_setup_awaiting_stream_teardown:
+    state = "stream setup complete";
+    break;
+  case connection_classic_setup_done:
+    state = "classic setup done";
+    break;
+  default:
+    state = "unknown state";
+    break;
+  }
+
+  // the client's name, if we have it, truncated if need be at a UTF-8 character boundary
+  const char *name = NULL;
+#ifdef CONFIG_AIRPLAY_2
+  // hold the lock until the name has been copied into the description
+  pthread_mutex_lock(&conn->ap2_client_name_lock);
+  if ((conn->ap2_client_name != NULL) && (conn->ap2_client_name[0] != '\0'))
+    name = conn->ap2_client_name;
+#endif
+  size_t name_length = 0;
+  if (name != NULL) {
+    name_length = strnlen(name, CONN_DESCRIPTION_MAX_NAME_LENGTH);
+    if (name_length == CONN_DESCRIPTION_MAX_NAME_LENGTH)
+      while ((name_length > 0) && ((((unsigned char)name[name_length]) & 0xC0) == 0x80))
+        name_length--;
+  }
+
+  if (name != NULL)
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s, \"%.*s\")",
+             conn->connection_number, type, state, (int)name_length, name);
+  else if (conn->client_ip_string[0] != '\0')
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s, from %s)",
+             conn->connection_number, type, state, conn->client_ip_string);
+  else
+    snprintf(description, CONN_DESCRIPTION_LENGTH, "Connection %d (%s, %s)",
+             conn->connection_number, type, state);
+#ifdef CONFIG_AIRPLAY_2
+  pthread_mutex_unlock(&conn->ap2_client_name_lock);
+#endif
+  return description;
+}
+
+const char *get_connection_description(rtsp_conn_info *conn) {
+  int previous_cancel_state;
+  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
+  const char *description = build_connection_description(conn);
+  pthread_setcancelstate(previous_cancel_state, NULL);
+  return description;
+}
+
+void _debug_conn(const char *filename, const int linenumber, int level, rtsp_conn_info *conn,
+                 const char *format, ...) {
+  if (level > debug_level())
+    return; // the message won't be output, so don't build anything
+  // don't let the thread be cancelled while the message is in the heap
+  int previous_cancel_state;
+  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
+  va_list args;
+  va_start(args, format);
+  va_list args_copy;
+  va_copy(args_copy, args);
+  int message_length = vsnprintf(NULL, 0, format, args_copy);
+  va_end(args_copy);
+  char *message = NULL;
+  if (message_length >= 0) {
+    message = malloc((size_t)message_length + 1);
+    if (message != NULL)
+      vsnprintf(message, (size_t)message_length + 1, format, args);
+  }
+  va_end(args);
+  if (message != NULL) {
+    _debug(filename, linenumber, level, "%s: %s", get_connection_description(conn), message);
+    free(message);
+  } else {
+    _debug(filename, linenumber, level, "%s: (the debug message could not be formatted)",
+           get_connection_description(conn));
+  }
+  pthread_setcancelstate(previous_cancel_state, NULL);
+}

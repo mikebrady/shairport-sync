@@ -485,7 +485,8 @@ uint16_t bind_UDP_port(int ip_family, const char *self_ip_address, uint32_t scop
   uint16_t sport;
   SOCKADDR local;
   socklen_t local_len = sizeof(local);
-  getsockname(local_socket, (struct sockaddr *)&local, &local_len);
+  if (getsockname(local_socket, (struct sockaddr *)&local, &local_len) != 0)
+    die("could not find the port number of a UDP socket: error %d.", errno);
 #ifdef AF_INET6
   if (local.SAFAMILY == AF_INET6) {
     struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&local;
@@ -541,7 +542,7 @@ int mkpath(const char *path, mode_t mode) {
   char *pp;
   char *sp;
   int status;
-  char *copypath = strdup(path);
+  char *copypath = xstrdup(path);
 
   status = 0;
   pp = copypath;
@@ -623,7 +624,7 @@ char *base64_enc(uint8_t *input, int length) {
   if (rc && (rc != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL))
     debug(1, "Error %d getting length of base64 encode.", rc);
   else {
-    buf = (char *)malloc(dlen);
+    buf = (char *)xmalloc(dlen);
     rc = mbedtls_base64_encode((unsigned char *)buf, dlen, &dlen, input, length);
     if (rc != 0)
       debug(1, "Error %d encoding base64.", rc);
@@ -676,7 +677,7 @@ char *base64_enc(uint8_t *input, int length) {
   if (rc && (rc != POLARSSL_ERR_BASE64_BUFFER_TOO_SMALL))
     debug(1, "Error %d getting length of base64 encode.", rc);
   else {
-    buf = (char *)malloc(dlen);
+    buf = (char *)xmalloc(dlen);
     rc = base64_encode((unsigned char *)buf, &dlen, input, length);
     if (rc != 0)
       debug(1, "Error %d encoding base64.", rc);
@@ -768,12 +769,19 @@ uint8_t *base64_dec(char *input, int *outlen) {
 
   int bufsize = strlen(input) * 3 / 4 + 1;
   uint8_t *buf = malloc(bufsize);
-  int nread;
-
-  nread = BIO_read(b64, buf, bufsize);
+  int nread = -1;
+  if (buf != NULL)
+    nread = BIO_read(b64, buf, bufsize);
 
   BIO_free_all(b64);
 
+  // BIO_read returns 0 or a negative number if nothing could be decoded (e.g. the input is empty
+  // or not valid base64). Never pass a negative length back: return NULL and a length of 0.
+  if (nread <= 0) {
+    free(buf);
+    buf = NULL;
+    nread = 0;
+  }
   *outlen = nread;
   pthread_setcancelstate(oldState, NULL);
   return buf;
@@ -814,6 +822,7 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
   EVP_PKEY *rsaKey = PEM_read_bio_PrivateKey(bmem, NULL, NULL, NULL); // 1.0.2
   BIO_free(bmem);
   size_t ol = 0;
+  int succeeded = 0;
   if (rsaKey != NULL) {
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(rsaKey, NULL); // 1.0.2
     if (ctx != NULL) {
@@ -824,8 +833,10 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
           if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) > 0) {                 // 1.0.2
             if (EVP_PKEY_sign(ctx, NULL, &ol, (const unsigned char *)input, inlen) > 0) { // 1.0.2
               out = (unsigned char *)malloc(ol);
-              if (EVP_PKEY_sign(ctx, out, &ol, (const unsigned char *)input, inlen) > 0) { // 1.0.2
+              if ((out != NULL) &&
+                  (EVP_PKEY_sign(ctx, out, &ol, (const unsigned char *)input, inlen) > 0)) {
                 debug(3, "success with output length of %zu.", ol);
+                succeeded = 1;
               } else {
                 debug(1, "error 2 \"%s\" with EVP_PKEY_sign:",
                       ERR_error_string(ERR_get_error(), NULL));
@@ -848,16 +859,17 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
           if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) > 0) {
             /* Determine buffer length */
             if (EVP_PKEY_decrypt(ctx, NULL, &ol, (const unsigned char *)input, inlen) > 0) {
-              out = OPENSSL_malloc(ol);
+              out = malloc(ol); // the caller will free() it
               if (out != NULL) {
                 if (EVP_PKEY_decrypt(ctx, out, &ol, (const unsigned char *)input, inlen) > 0) {
                   debug(3, "decrypt success");
+                  succeeded = 1;
                 } else {
                   debug(1, "error \"%s\" with EVP_PKEY_decrypt:",
                         ERR_error_string(ERR_get_error(), NULL));
                 }
               } else {
-                debug(1, "OPENSSL_malloc failed");
+                debug(1, "malloc failed");
               }
             } else {
               debug(1,
@@ -883,6 +895,13 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
     EVP_PKEY_free(rsaKey); // 1.0.2
   } else {
     printf("error \"%s\" with EVP_PKEY_new:\n", ERR_error_string(ERR_get_error(), NULL));
+  }
+  // on failure, ol may still hold the size measured before the operation was tried, so don't
+  // let the caller mistake it for the size of a result
+  if (succeeded == 0) {
+    free(out);
+    out = NULL;
+    ol = 0;
   }
   *outlen = ol;
   pthread_setcancelstate(oldState, NULL);
@@ -983,7 +1002,7 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
   switch (mode) {
   case RSA_MODE_AUTH:
     mbedtls_rsa_set_padding(trsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
-    outbuf = malloc(trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
+    outbuf = xmalloc(trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
 #if MBEDTLS_VERSION_MAJOR == 3
     rc = mbedtls_pk_sign(&pkctx, MBEDTLS_MD_NONE, input, inlen, outbuf, mbedtls_pk_get_len(&pkctx),
                          &olen, mbedtls_ctr_drbg_random, &ctr_drbg);
@@ -997,8 +1016,16 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
       debug(1, "mbedtls_pk_encrypt error %d.", rc);
     break;
   case RSA_MODE_KEY:
+    // mbedtls_rsa_pkcs1_decrypt() takes no input length: it reads exactly one key length of
+    // input, so anything else (it comes from the client) must be rejected here.
+    if ((input == NULL) || (inlen < 0) || ((size_t)inlen != trsa->MBEDTLS_PRIVATE_V3_ONLY(len))) {
+      debug(1, "RSA key decryption: input of %d bytes, expected %zu.", inlen,
+            (size_t)trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
+      *outlen = 0;
+      break;
+    }
     mbedtls_rsa_set_padding(trsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA1);
-    outbuf = malloc(trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
+    outbuf = xmalloc(trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
 #if MBEDTLS_VERSION_MAJOR == 3
     rc = mbedtls_rsa_pkcs1_decrypt(trsa, mbedtls_ctr_drbg_random, &ctr_drbg, &olen, input, outbuf,
                                    trsa->MBEDTLS_PRIVATE_V3_ONLY(len));
@@ -1048,7 +1075,7 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
     trsa.padding = RSA_PKCS_V15;
     trsa.hash_id = POLARSSL_MD_NONE;
     debug(2, "rsa_apply encrypt");
-    out = malloc(trsa.len);
+    out = xmalloc(trsa.len);
     rc = rsa_pkcs1_encrypt(&trsa, ctr_drbg_random, &ctr_drbg, RSA_PRIVATE, inlen, input, out);
     if (rc != 0)
       debug(1, "rsa_pkcs1_encrypt error %d.", rc);
@@ -1058,7 +1085,7 @@ uint8_t *rsa_apply(uint8_t *input, int inlen, int *outlen, int mode) {
     debug(2, "rsa_apply decrypt");
     trsa.padding = RSA_PKCS_V21;
     trsa.hash_id = POLARSSL_MD_SHA1;
-    out = malloc(trsa.len);
+    out = xmalloc(trsa.len);
 #if POLARSSL_VERSION_NUMBER >= 0x01020900
     rc = rsa_pkcs1_decrypt(&trsa, ctr_drbg_random, &ctr_drbg, RSA_PRIVATE, (size_t *)outlen, input,
                            out, trsa.len);
@@ -1128,23 +1155,22 @@ int config_set_lookup_bool(config_t *cfg, const char *where, int *dst) {
 
 // remember to free the returned array of strings.
 // you don't need to free the strings themselves -- they belong to libconfig.
-unsigned int config_get_string_settings_as_string_array(config_setting_t *setting,
-                                                        const char ***result) {
-  unsigned int count = 0;
+int config_get_string_settings_as_string_array(config_setting_t *setting, const char ***result) {
+  int count = 0;
   int error = 0;
   *result = NULL;
   const char **arr = NULL;
   if (setting != NULL) { // definitely a setting
     const char *str = config_setting_get_string(setting);
     if (str != NULL) { // definitely a string
-      arr = malloc(sizeof(const char *));
+      arr = xmalloc(sizeof(const char *));
       arr[0] = str;
       count = 1;
     } else { // it might be a list, an array or a group
       count = config_setting_length(setting);
       if (count != 0) {
-        arr = malloc(sizeof(const char *) * count);
-        unsigned int i;
+        arr = xmalloc(sizeof(const char *) * count);
+        int i;
         for (i = 0; i < count; i++) {
           config_setting_t *item = config_setting_get_elem(setting, i);
           if (config_setting_type(item) == CONFIG_TYPE_STRING)
@@ -1169,21 +1195,21 @@ unsigned int config_get_string_settings_as_string_array(config_setting_t *settin
 }
 
 // remember to free the returned array of ints.
-unsigned int config_get_int_settings_as_int_array(config_setting_t *setting, int **result) {
+int config_get_int_settings_as_int_array(config_setting_t *setting, int **result) {
   int error = 0;
-  unsigned int count = 0;
+  int count = 0;
   *result = NULL;
   int *arr = NULL;
   if (setting != NULL) { // definitely a setting there
     if (config_setting_type(setting) == CONFIG_TYPE_INT) {
-      arr = malloc(sizeof(int));
+      arr = xmalloc(sizeof(int));
       arr[0] = config_setting_get_int(setting);
       count = 1;
     } else if (config_setting_is_aggregate(setting) == CONFIG_TRUE) {
       count = config_setting_length(setting);
       if (count != 0) {
-        arr = malloc(sizeof(int) * count);
-        unsigned int i;
+        arr = xmalloc(sizeof(int) * count);
+        int i;
         for (i = 0; i < count; i++) {
           config_setting_t *item = config_setting_get_elem(setting, i);
           if (config_setting_type(item) == CONFIG_TYPE_INT)
@@ -1343,7 +1369,9 @@ void command_set_volume(double volume) {
   if (config.cmd_set_volume) {
     /*Spawn a child to run the program.*/
     pid_t pid = fork();
-    if (pid == 0) { /* child process */
+    if (pid < 0) {
+      warn("Could not start the on-set-volume command: fork() failed with error %d.", errno);
+    } else if (pid == 0) { /* child process */
       size_t command_buffer_size = strlen(config.cmd_set_volume) + 32;
       char *command_buffer = (char *)malloc(command_buffer_size);
       if (command_buffer == NULL) {
@@ -1398,7 +1426,13 @@ void command_start(void) {
     }
     /*Spawn a child to run the program.*/
     pid = fork();
-    if (pid == 0) { /* child process */
+    if (pid < 0) {
+      warn("Could not start the on-start command: fork() failed with error %d.", errno);
+      if (config.cmd_start_returns_output) {
+        safe_socket_close(&pipes[0]);
+        safe_socket_close(&pipes[1]);
+      }
+    } else if (pid == 0) { /* child process */
       int argC;
       char **argV;
 
@@ -1408,7 +1442,7 @@ void command_start(void) {
           warn("Unable to reopen pipe as stdout for popen of start command");
           debug(1, "dup2 finished with error %d", errno);
           safe_socket_close(&pipes[1]);
-          return;
+          _exit(EXIT_FAILURE); // never return: this is a forked copy of the program
         }
       }
 
@@ -1416,14 +1450,14 @@ void command_start(void) {
       if (poptParseArgvString(config.cmd_start, &argC, (const char ***)&argV) !=
           0) // note that argV should be free()'d after use, but we expect this fork to exit
              // eventually.
-        debug(1, "Can't decipher on-start command arguments");
+        warn("Can't decipher on-start command arguments \"%s\".", config.cmd_start);
       else {
         // debug(1,"Executing on-start command %s with %d arguments.",argV[0],argC);
         execv(argV[0], argV);
         warn("Execution of on-start command failed to start");
         debug(1, "Error executing on-start command %s", config.cmd_start);
-        _exit(EXIT_FAILURE); /* only if execv fails */
       }
+      _exit(EXIT_FAILURE); // only reached if the command could not be run
     } else {
       if (config.cmd_blocking || config.cmd_start_returns_output) { /* pid!=0 means parent process
                                     and if blocking is true, wait for
@@ -1436,17 +1470,24 @@ void command_start(void) {
         }
         if (config.cmd_start_returns_output) {
           static char buffer[256];
-          int len;
           safe_socket_close(&pipes[1]);
-          len = read(pipes[0], buffer, 255);
+          ssize_t len = read(pipes[0], buffer, sizeof(buffer) - 1);
           safe_socket_close(&pipes[0]);
+          if (len < 0) {
+            debug(1, "error %d reading the output of the on-start command.", errno);
+            len = 0;
+          }
           buffer[len] = '\0';
-          if (buffer[len - 1] == '\n')
-            buffer[len - 1] = '\0'; // strip trailing newlines
-          debug(1, "received '%s' as the device to use from the on-start command", buffer);
+          while ((len > 0) && ((buffer[len - 1] == '\n') || (buffer[len - 1] == '\r')))
+            buffer[--len] = '\0'; // strip trailing newlines
+          if (len == 0) {
+            warn("The on-start command did not output the name of a device to use.");
+          } else {
+            debug(1, "received '%s' as the device to use from the on-start command", buffer);
 #ifdef CONFIG_ALSA
-          set_alsa_out_dev(buffer);
+            set_alsa_out_dev(buffer);
 #endif
+          }
         }
       }
       // debug(1,"Continue after on-start command");
@@ -1466,20 +1507,22 @@ void command_execute(const char *command, const char *extra_argument, const int 
 
     /*Spawn a child to run the program.*/
     pid_t pid = fork();
-    if (pid == 0) { /* child process */
+    if (pid < 0) {
+      warn("Could not start the command \"%s\": fork() failed with error %d.", full_command, errno);
+    } else if (pid == 0) { /* child process */
       int argC;
       char **argV;
       if (poptParseArgvString(full_command, &argC, (const char ***)&argV) !=
           0) // note that argV should be free()'d after use, but we expect this fork to exit
              // eventually.
-        debug(1, "Can't decipher command arguments in \"%s\".", full_command);
+        warn("Can't decipher command arguments in \"%s\".", full_command);
       else {
         // debug(1,"Executing command %s",full_command);
         execv(argV[0], argV);
         warn("Execution of command \"%s\" failed to start", full_command);
         debug(1, "Error executing command \"%s\".", full_command);
-        _exit(EXIT_FAILURE); /* only if execv fails */
       }
+      _exit(EXIT_FAILURE); // only reached if the command could not be run
     } else {
       if (block) { /* pid!=0 means parent process and if blocking is true, wait for
                                     process to finish */
@@ -2240,7 +2283,7 @@ int string_update_with_size(char **str, int *flag, char *s, size_t len) {
       if ((len != strlen(*str)) || (strncmp(*str, s, len) != 0)) {
         free(*str);
         //*str = strndup(s, len); // it seems that OpenWrt 12 doesn't have this
-        char *p = malloc(len + 1);
+        char *p = xmalloc(len + 1);
         memcpy(p, s, len);
         p[len] = '\0';
         *str = p;
@@ -2259,7 +2302,7 @@ int string_update_with_size(char **str, int *flag, char *s, size_t len) {
   } else { // old string is NULL
     if ((s) && (len)) {
       //*str = strndup(s, len); // it seems that OpenWrt 12 doesn't have this
-      char *p = malloc(len + 1);
+      char *p = xmalloc(len + 1);
       memcpy(p, s, len);
       p[len] = '\0';
       *str = p;
@@ -2287,10 +2330,76 @@ void *memdup(const void *mem, size_t size) {
   return out;
 }
 
+ssize_t write_all(int fd, const void *buf, size_t count) {
+  size_t done = 0;
+  while (done < count) {
+    ssize_t n = write(fd, (const uint8_t *)buf + done, count - done);
+    if (n > 0) {
+      done += (size_t)n;
+    } else if ((n < 0) && (errno == EINTR)) {
+      continue; // interrupted before anything was written: try again
+    } else if ((n < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
+      struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+      poll(&pfd, 1, -1); // wait for room; a cancellation point, like write() itself
+    } else {
+      if (n == 0)
+        errno = EIO; // no progress and no error: don't loop forever
+      return -1;
+    }
+  }
+  return (ssize_t)done;
+}
+
+// These never return NULL: they die() if the memory can't be allocated.
+// A request for zero bytes is treated as a request for one, so that NULL always means failure.
+void *xmalloc(size_t size) {
+  void *p = malloc(size != 0 ? size : 1);
+  if (p == NULL)
+    die("could not allocate %zu bytes of memory.", size);
+  return p;
+}
+
+void *xcalloc(size_t count, size_t size) {
+  void *p = calloc(count != 0 ? count : 1, size != 0 ? size : 1);
+  if (p == NULL)
+    die("could not allocate %zu items of %zu bytes of memory.", count, size);
+  return p;
+}
+
+void *xrealloc(void *ptr, size_t size) {
+  void *p = realloc(ptr, size != 0 ? size : 1);
+  if (p == NULL)
+    die("could not reallocate memory to %zu bytes.", size);
+  return p;
+}
+
+char *xstrdup(const char *s) {
+  char *p = strdup(s);
+  if (p == NULL)
+    die("could not allocate memory to copy a string of %zu characters.", strlen(s));
+  return p;
+}
+
+char *xstrndup(const char *s, size_t n) {
+  char *p = strndup(s, n);
+  if (p == NULL)
+    die("could not allocate memory to copy a string of up to %zu characters.", n);
+  return p;
+}
+
+void *xmemdup(const void *mem, size_t size) {
+  void *p = xmalloc(size);
+  if (size != 0)
+    memcpy(p, mem, size);
+  return p;
+}
+
 // This will allocate memory and place the NUL-terminated hex character equivalent of
 // the bytearray passed in whose length is given.
 char *debug_malloc_hex_cstring(void *packet, size_t nread) {
   char *response = malloc(nread * 3 + 1);
+  if (response == NULL)
+    die("could not allocate memory for a hex string of %zu bytes.", nread);
   unsigned char *q = packet;
   char *obfp = response;
   size_t obfc;
@@ -2299,8 +2408,8 @@ char *debug_malloc_hex_cstring(void *packet, size_t nread) {
     obfp += 3; // two digit characters and a space
     q++;
   };
-  obfp--; // overwrite the last space with a NUL
-  *obfp = 0;
+  // overwrite the last space with a NUL (there is no space if nread is zero)
+  response[nread > 0 ? nread * 3 - 1 : 0] = '\0';
   return response;
 }
 

@@ -29,7 +29,10 @@
 
 #include "buffered_read.h"
 #include "common.h"
+#include <errno.h>
 #include <pthread.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 
 ssize_t buffered_read(buffered_tcp_desc *descriptor, void *buf, size_t count,
@@ -109,12 +112,32 @@ void *buffered_tcp_reader(void *arg) {
   memset(&remote_addr, 0, sizeof(remote_addr));
   socklen_t addr_size = sizeof(remote_addr);
   int finished = 0;
-  int fd = accept(descriptor->sock_fd, (struct sockaddr *)&remote_addr, &addr_size);
+  int fd;
+  do {
+    addr_size = sizeof(remote_addr);
+    fd = accept(descriptor->sock_fd, (struct sockaddr *)&remote_addr, &addr_size);
+  } while ((fd < 0) && (errno == EINTR));
+  if (fd < 0) {
+    // no connection: say so to whoever is reading, and finish, rather than go on to read from an
+    // invalid descriptor
+    int accept_errno = errno;
+    char errorstring[1024];
+    strerror_r(accept_errno, (char *)errorstring, sizeof(errorstring));
+    debug(1, "buffered_tcp_reader: could not accept a connection: error %d \"%s\".", accept_errno,
+          errorstring);
+    if (pthread_mutex_lock(&descriptor->mutex) != 0)
+      debug(1, "problem with mutex");
+    descriptor->error_code = accept_errno != 0 ? accept_errno : EIO;
+    pthread_cond_signal(&descriptor->not_empty_cv);
+    pthread_mutex_unlock(&descriptor->mutex);
+    finished = 1;
+  }
   // debug(1, "buffered_tcp_reader: the client has opened a buffered audio link.");
   // intptr_t pfd = fd;
   pthread_cleanup_push(socket_cleanup, (void *)&fd);
 
-  do {
+  if (finished == 0)
+    do {
     int have_time_to_sleep = 0;
     if (pthread_mutex_lock(&descriptor->mutex) != 0)
       debug(1, "problem with mutex");
@@ -153,11 +176,16 @@ void *buffered_tcp_reader(void *arg) {
       debug(1, "problem with not empty mutex");
     pthread_cleanup_push(mutex_unlock, (void *)&descriptor->mutex);
     if (nread < 0) {
+      int recv_errno = errno; // strerror_r might change errno
       char errorstring[1024];
-      strerror_r(errno, (char *)errorstring, sizeof(errorstring));
-      debug(1, "error in buffered_tcp_reader %d: \"%s\". Could not recv a packet.", errno,
+      strerror_r(recv_errno, (char *)errorstring, sizeof(errorstring));
+      debug(1, "error in buffered_tcp_reader %d: \"%s\". Could not recv a packet.", recv_errno,
             errorstring);
-      descriptor->error_code = errno;
+      descriptor->error_code = recv_errno;
+      // anything but an interruption or a retry means the connection has failed, so don't go
+      // on asking it for more
+      if ((recv_errno != EINTR) && (recv_errno != EAGAIN))
+        finished = 1;
     } else if (nread == 0) {
       descriptor->closed = 1;
       debug(2,

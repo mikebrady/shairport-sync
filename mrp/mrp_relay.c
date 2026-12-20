@@ -49,9 +49,11 @@
 #include "utilities/generate_random_uuid.h"
 #include <plist/plist.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // Parts of the ProtocolMessage envelope that we look at when logging: field 1 = type, field 2 =
 // identifier; the payload is in an extension field whose number depends on the type.
@@ -165,12 +167,6 @@ static const char *mrp_type_name(uint64_t t) {
   }
 }
 
-// The name the controller gave itself in SETUP (e.g. "Mike Brady's iPhone"), for log messages.
-static const char *mrp_peer_name(rtsp_conn_info *conn) {
-  const char *name = conn->ap2_client_name;
-  return name != NULL ? name : "?";
-}
-
 // Close a connection. Setting its stop flag makes its thread exit and clean up for itself, but the
 // thread is usually blocked reading, so shut the socket down too, to wake it.
 // The event channel is shut down too, in case another thread is blocked sending on it to a
@@ -193,14 +189,13 @@ static void send_data_event(rtsp_conn_info *conn, int stream_id, const uint8_t *
   plist_t top = plist_new_dict();
   plist_dict_set_item(top, "params", params);
   ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
-  debug(3, "Connection %d (\"%s\"): MRP: sent %zu bytes on the event channel (stream %d), result %zd.",
-        conn->connection_number, mrp_peer_name(conn), length, stream_id, r);
+  debug_conn(3, conn, "MRP: sent %zu bytes on the event channel (stream %d), result %zd.", length,
+             stream_id, r);
   plist_free(top);
   if (r < 0 && conn->stop == 0) {
-    debug(1,
-          "Connection %d (\"%s\"): MRP: the controller did not accept the message, so this "
-          "connection is being closed.",
-          conn->connection_number, mrp_peer_name(conn));
+    debug_conn(1, conn,
+               "MRP: the controller did not accept the message, so this connection is being "
+               "closed.");
     close_connection(conn);
   }
 }
@@ -274,7 +269,14 @@ static const char *mrp_command_name(uint64_t c) {
 // message.
 static void log_relayed(rtsp_conn_info *conn, int to_source, int controller_stream,
                         int source_stream, const uint8_t *data, size_t length) {
-  size_t pos = 0;
+  // Do nothing, not even decoding, unless something will be output. The framing error is logged
+  // at level 2, each message at level 3, and its fields at MRP_LOG_RELAYED_FIELDS_LEVEL.
+  int level = debug_level();
+  if (level < 2)
+    return;
+  int log_messages = (level >= 3);
+  int log_fields = (MRP_LOG_RELAYED_FIELDS_LEVEL > 0) && (level >= MRP_LOG_RELAYED_FIELDS_LEVEL);
+
   char route[96];
   if (controller_stream > 0)
     snprintf(route, sizeof(route), to_source ? "controller stream %d -> source stream %d"
@@ -283,55 +285,57 @@ static void log_relayed(rtsp_conn_info *conn, int to_source, int controller_stre
              to_source ? source_stream : controller_stream);
   else
     snprintf(route, sizeof(route), "source stream %d -> no controller", source_stream);
-  char prefix[48];
-  snprintf(prefix, sizeof(prefix), to_source ? "MRP c%d>s%d " : "MRP s%d>c%d ",
-           to_source ? controller_stream : source_stream,
-           to_source ? source_stream : controller_stream);
+  char prefix[48] = "";
+  if (log_fields)
+    snprintf(prefix, sizeof(prefix), to_source ? "MRP c%d>s%d " : "MRP s%d>c%d ",
+             to_source ? controller_stream : source_stream,
+             to_source ? source_stream : controller_stream);
+  size_t pos = 0;
   while (pos < length) {
     uint64_t l;
     if (pb_read_varint(data, length, &pos, &l) != 0 || l > length - pos) {
-      debug(2, "Connection %d (\"%s\"): MRP: %s: message framing is not valid.",
-            conn->connection_number, mrp_peer_name(conn), route);
+      debug_conn(2, conn, "MRP: %s: message framing is not valid.", route);
       return;
     }
     const uint8_t *m = data + pos;
     size_t ml = (size_t)l;
     pos += ml;
-    uint64_t type = 0;
-    const uint8_t *ident = NULL;
-    size_t ident_length = 0;
-    size_t p = 0;
-    pb_field f;
-    while (pb_next(m, ml, &p, &f) == 1) {
-      if (f.field == 1 && f.wire == 0)
-        type = f.value;
-      else if (f.field == 2 && f.wire == 2) {
-        ident = f.data;
-        ident_length = f.length;
+    if (log_messages) {
+      uint64_t type = 0;
+      const uint8_t *ident = NULL;
+      size_t ident_length = 0;
+      size_t p = 0;
+      pb_field f;
+      while (pb_next(m, ml, &p, &f) == 1) {
+        if (f.field == 1 && f.wire == 0)
+          type = f.value;
+        else if (f.field == 2 && f.wire == 2) {
+          ident = f.data;
+          ident_length = f.length;
+        }
       }
+      char detail[128] = "";
+      pb_field ext, g;
+      if (type == MRP_TYPE_SEND_COMMAND && pb_find(m, ml, MRP_EXT_SEND_COMMAND, 2, &ext) &&
+          pb_find(ext.data, ext.length, 1, 0, &g))
+        snprintf(detail, sizeof(detail), ", command %llu (%s)", (unsigned long long)g.value,
+                 mrp_command_name(g.value));
+      else if (type == MRP_TYPE_SEND_COMMAND_RESULT &&
+               pb_find(m, ml, MRP_EXT_SEND_COMMAND_RESULT, 2, &ext)) {
+        // SendCommandResultMessage: sendError (1), handlerReturnStatus (2)
+        unsigned long long send_error = 0, status = 0;
+        if (pb_find(ext.data, ext.length, 1, 0, &g))
+          send_error = g.value;
+        if (pb_find(ext.data, ext.length, 2, 0, &g))
+          status = g.value;
+        snprintf(detail, sizeof(detail), ", sendError %llu, handlerReturnStatus %llu", send_error,
+                 status);
+      }
+      debug_conn(3, conn, "MRP: %s: %s (type %llu), %zu bytes, id %.*s%s.", route,
+                 type == 0 ? "ACKNOWLEDGE" : mrp_type_name(type), (unsigned long long)type, ml,
+                 (int)ident_length, ident != NULL ? (const char *)ident : "", detail);
     }
-    char detail[128] = "";
-    pb_field ext, g;
-    if (type == MRP_TYPE_SEND_COMMAND && pb_find(m, ml, MRP_EXT_SEND_COMMAND, 2, &ext) &&
-        pb_find(ext.data, ext.length, 1, 0, &g))
-      snprintf(detail, sizeof(detail), ", command %llu (%s)", (unsigned long long)g.value,
-               mrp_command_name(g.value));
-    else if (type == MRP_TYPE_SEND_COMMAND_RESULT &&
-             pb_find(m, ml, MRP_EXT_SEND_COMMAND_RESULT, 2, &ext)) {
-      // SendCommandResultMessage: sendError (1), handlerReturnStatus (2)
-      unsigned long long send_error = 0, status = 0;
-      if (pb_find(ext.data, ext.length, 1, 0, &g))
-        send_error = g.value;
-      if (pb_find(ext.data, ext.length, 2, 0, &g))
-        status = g.value;
-      snprintf(detail, sizeof(detail), ", sendError %llu, handlerReturnStatus %llu", send_error,
-               status);
-    }
-    debug(3, "Connection %d (\"%s\"): MRP: %s: %s (type %llu), %zu bytes, id %.*s%s.",
-          conn->connection_number, mrp_peer_name(conn), route,
-          type == 0 ? "ACKNOWLEDGE" : mrp_type_name(type), (unsigned long long)type, ml,
-          (int)ident_length, ident != NULL ? (const char *)ident : "", detail);
-    if (MRP_LOG_RELAYED_FIELDS_LEVEL > 0)
+    if (log_fields)
       pb_dump(MRP_LOG_RELAYED_FIELDS_LEVEL, prefix, m, ml);
   }
 }
@@ -397,6 +401,267 @@ static uint8_t *pt_extract_data(rtsp_message *req, size_t *length) {
   return result;
 }
 
+// A minimal protobuf writer, just enough to make the few messages we originate. Everything else
+// is relayed untouched. A buffer that overflows stays marked as bad, and is not sent.
+typedef struct {
+  uint8_t *data;
+  size_t size;
+  size_t used;
+  int bad;
+} pb_buf;
+
+static void pb_raw(pb_buf *b, const void *p, size_t n) {
+  if (b->bad || b->used + n > b->size) {
+    b->bad = 1;
+    return;
+  }
+  memcpy(b->data + b->used, p, n);
+  b->used += n;
+}
+
+static void pb_varint(pb_buf *b, uint64_t v) {
+  uint8_t t[10];
+  size_t n = 0;
+  do {
+    t[n] = (uint8_t)(v & 0x7f);
+    v >>= 7;
+    if (v != 0)
+      t[n] |= 0x80;
+    n++;
+  } while (v != 0);
+  pb_raw(b, t, n);
+}
+
+static void pb_uint(pb_buf *b, unsigned field, uint64_t v) {
+  pb_varint(b, ((uint64_t)field << 3) | 0);
+  pb_varint(b, v);
+}
+
+static void pb_string(pb_buf *b, unsigned field, const char *s) {
+  if (s == NULL)
+    return;
+  size_t n = strlen(s);
+  pb_varint(b, ((uint64_t)field << 3) | 2);
+  pb_varint(b, n);
+  pb_raw(b, s, n);
+}
+
+// A submessage: build it in a buffer of its own, then add it as a field.
+static void pb_message(pb_buf *b, unsigned field, const pb_buf *sub) {
+  if (sub->bad) {
+    b->bad = 1;
+    return;
+  }
+  pb_varint(b, ((uint64_t)field << 3) | 2);
+  pb_varint(b, sub->used);
+  pb_raw(b, sub->data, sub->used);
+}
+
+// Send a protobuf message, with the length in front of it as a varint, as the data of a /command
+// on the given stream of the source's event channel. Unlike send_data_event(), a message that is
+// not accepted does not close the connection: the source is playing audio to us.
+static ssize_t send_framed_to_source(rtsp_conn_info *conn, int stream_id, const pb_buf *msg,
+                                     const char *what) {
+  if (msg->bad) {
+    debug_conn(1, conn, "MRP: could not build a %s message.", what);
+    return -1;
+  }
+  uint8_t framed[1200];
+  pb_buf f = {framed, sizeof(framed), 0, 0};
+  pb_varint(&f, msg->used);
+  pb_raw(&f, msg->data, msg->used);
+  if (f.bad)
+    return -1;
+  plist_t params = plist_new_dict();
+  plist_dict_set_item(params, "data", plist_new_data((const char *)f.data, f.used));
+  plist_t top = plist_new_dict();
+  plist_dict_set_item(top, "params", params);
+  ssize_t r = ap2_event_port_post_command_stream(conn, top, stream_id);
+  plist_free(top);
+  debug_conn(2, conn, "MRP: sent %s (%zu bytes) to the source on stream %d, result %zd.", what,
+             f.used, stream_id, r);
+  return r;
+}
+
+// Put a fresh UUID in a message field.
+static void pb_new_uuid(pb_buf *b, unsigned field) {
+  char *u = generate_random_uuid();
+  pb_string(b, field, u != NULL ? u : "");
+  free(u);
+}
+
+// The MediaRemote ProtocolMessage field numbers we use.
+#define MRP_F_TYPE 1
+#define MRP_F_IDENTIFIER 2
+#define MRP_F_UNIQUE_IDENTIFIER 85
+#define MRP_TYPE_DEVICE_INFO 15
+#define MRP_TYPE_CLIENT_UPDATES_CONFIG 16
+#define MRP_TYPE_SET_CONNECTION_STATE 38
+#define MRP_F_DEVICE_INFO 20
+#define MRP_F_CLIENT_UPDATES_CONFIG 21
+#define MRP_F_SET_CONNECTION_STATE 42
+
+// lastSupportedMessageType (DEVICE_INFO field 8): the highest message type we say we understand.
+// An AirPort Express sent 139 in every DEVICE_INFO to an iPad and a Mac. It is not derived from
+// anything we implement, so it should not be taken to mean more than "as the AirPort Express says".
+#define MRP_LAST_SUPPORTED_MESSAGE_TYPE 139
+
+// Make the DEVICE_INFO an AirPort Express sends to a source: it describes the source itself (its
+// name, model and build, from the source's SETUP), followed by the receiver, as the source sees it.
+//
+// Provenance of the fields, so that nobody has to guess later:
+// - Taken from the source's SETUP: its name (2), model (3, shortened to Mac/iPad/iPhone), OS build
+//   (4), session UUID (32), the model again for non-Macs (39) and the group UUID (26, 42, and in the
+//   receiver block 28).
+// - Constants copied from the DEVICE_INFO messages an AirPort Express sent to an iPad and a Mac in
+//   pyatv atvproxy logs, with the value an iPad got where the iPad and the Mac differed. I do not
+//   know what most of these numeric fields mean. 5, 12, 31 and 43 are app bundle identifiers.
+//   They are here only because the AirPort Express sends them.
+// - deviceClass (21) was 1 for an iPhone, 3 for an iPad and 9 for a Mac in the captures. The iPhone
+//   value is an inference from the iPhone's own DEVICE_INFO, not from an AirPort Express message.
+// - Made up: field 1, which is a random UUID because the SETUP doesn't have one.
+// - Left out because we don't know the values: field 20, which looks like a Bluetooth address,
+//   and field 41. The iPhone accepted the message without them.
+// - The receiver block (28) describes us: our service name and model, 21 as UINT64_MAX as seen,
+//   and the group UUID. It was in the iPad capture only; the Mac capture had no such block as far as
+//   I could tell, and we send it for every kind of source.
+static void mrp_build_device_info(rtsp_conn_info *conn, pb_buf *msg) {
+  const char *model = conn->ap2_client_model != NULL ? conn->ap2_client_model : "";
+  int is_mac = (strncmp(model, "Mac", 3) == 0);
+  int is_ipad = (strncmp(model, "iPad", 4) == 0);
+  const char *short_model = is_mac ? "Mac" : (is_ipad ? "iPad" : "iPhone");
+  // deviceClass as seen: 1 for an iPhone, 3 for an iPad, 9 for a Mac
+  unsigned device_class = is_mac ? 9 : (is_ipad ? 3 : 1);
+  const char *group = conn->airplay_gid; // the group UUID the source gave in SETUP, if any
+
+  uint8_t rx_mem[512];
+  pb_buf rx = {rx_mem, sizeof(rx_mem), 0, 0}; // the receiver
+  pb_string(&rx, 2, config.service_name);
+  pb_string(&rx, 3, config.model != NULL ? config.model : "ShairportSync");
+  pb_uint(&rx, 21, UINT64_MAX);
+  if (group != NULL)
+    pb_string(&rx, 26, group);
+  pb_string(&rx, 39, config.model != NULL ? config.model : "ShairportSync");
+  if (group != NULL)
+    pb_string(&rx, 42, group);
+
+  uint8_t di_mem[1000];
+  pb_buf di = {di_mem, sizeof(di_mem), 0, 0};
+  pb_new_uuid(&di, 1); // an identifier for the source: not in the SETUP, so made up
+  char client_name[256]; // read under its lock: the name can change in the connection's thread
+  pb_string(&di, 2, copy_ap2_client_name(conn, client_name, sizeof(client_name)));
+  pb_string(&di, 3, short_model);
+  pb_string(&di, 4, conn->ap2_client_os_build);
+  pb_string(&di, 5, "com.apple.mediaremoted");
+  pb_uint(&di, 7, 1);
+  pb_uint(&di, 8, MRP_LAST_SUPPORTED_MESSAGE_TYPE);
+  pb_uint(&di, 9, 1);
+  if (!is_mac)
+    pb_uint(&di, 10, 1);
+  pb_string(&di, 12, "com.apple.Music");
+  pb_uint(&di, 13, 1);
+  pb_uint(&di, 14, 1);
+  pb_uint(&di, 17, 3);
+  pb_uint(&di, 21, device_class);
+  pb_uint(&di, 22, is_mac ? 0 : 1);
+  pb_uint(&di, 24, 1);
+  if (group != NULL)
+    pb_string(&di, 26, group);
+  pb_message(&di, 28, &rx);
+  pb_uint(&di, 29, 1);
+  pb_uint(&di, 30, 0);
+  pb_string(&di, 31, "com.apple.podcasts");
+  pb_string(&di, 32, conn->ap2_client_session_uuid); // as in an iPhone's own DEVICE_INFO
+  pb_uint(&di, 37, 0);
+  pb_uint(&di, 38, 1);
+  if (!is_mac && conn->ap2_client_model != NULL)
+    pb_string(&di, 39, conn->ap2_client_model);
+  pb_uint(&di, 40, 0);
+  if (group != NULL)
+    pb_string(&di, 42, group);
+  pb_string(&di, 43, is_mac ? "com.apple.iBooksX" : "com.apple.iBooks");
+  pb_uint(&di, 45, 1);
+  pb_uint(&di, 46, 1);
+  pb_uint(&di, 47, 2);
+  pb_uint(&di, 49, 1);
+  pb_uint(&di, 51, 0);
+  pb_uint(&di, 55, 1);
+  pb_uint(&di, 58, 1);
+
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_DEVICE_INFO);
+  pb_new_uuid(msg, MRP_F_IDENTIFIER);
+  pb_message(msg, MRP_F_DEVICE_INFO, &di);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// SET_CONNECTION_STATE, state 2 (connected), exactly as an AirPort Express sends it.
+static void mrp_build_set_connection_state(pb_buf *msg) {
+  uint8_t sub_mem[16];
+  pb_buf sub = {sub_mem, sizeof(sub_mem), 0, 0};
+  pb_uint(&sub, 1, 2);
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_SET_CONNECTION_STATE);
+  pb_message(msg, MRP_F_SET_CONNECTION_STATE, &sub);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// CLIENT_UPDATES_CONFIG with the six flags exactly as an AirPort Express sends them: 1, 0, 1, 0, 1, 0.
+static void mrp_build_client_updates_config(pb_buf *msg) {
+  uint8_t sub_mem[32];
+  pb_buf sub = {sub_mem, sizeof(sub_mem), 0, 0};
+  for (unsigned i = 1; i <= 6; i++)
+    pb_uint(&sub, i, (i % 2) ? 1 : 0);
+  pb_uint(msg, MRP_F_TYPE, MRP_TYPE_CLIENT_UPDATES_CONFIG);
+  pb_new_uuid(msg, MRP_F_IDENTIFIER);
+  pb_message(msg, MRP_F_CLIENT_UPDATES_CONFIG, &sub);
+  pb_new_uuid(msg, MRP_F_UNIQUE_IDENTIFIER);
+}
+
+// Ask the source on conn to open a remote control session, with a stream number of our own and no
+// controller attached to it, and then say hello on that stream as an AirPort Express does:
+// DEVICE_INFO (describing the source), SET_CONNECTION_STATE and CLIENT_UPDATES_CONFIG.
+// Whatever the source sends on that stream is handled by mrp_relay_handle_sender_command(), which
+// logs it and answers it, as it does for any stream it doesn't know.
+ssize_t mrp_relay_send_session_create(rtsp_conn_info *conn) {
+  pthread_mutex_lock(&pt_mutex);
+  int sender_stream = pt_next_stream++;
+  pthread_mutex_unlock(&pt_mutex);
+  char *uuid = generate_random_uuid();
+  plist_t create = plist_new_dict();
+  plist_dict_set_item(create, "type", plist_new_string("remoteConrolSessionCreate")); // sic
+  plist_dict_set_item(create, "streamID", plist_new_uint((uint64_t)sender_stream));
+  plist_dict_set_item(create, "clientTypeUUID", plist_new_string(MRP_PT_CLIENT_TYPE_UUID));
+  plist_dict_set_item(create, "clientUUID", plist_new_string(uuid != NULL ? uuid : ""));
+  free(uuid);
+  ssize_t r = ap2_event_port_post_command_stream(conn, create, 0);
+  plist_free(create);
+  debug_conn(2, conn, "MRP: session requested from the source as stream %d, result %zd.",
+             sender_stream, r);
+  if (r <= 0)
+    return r; // not accepted: don't go on
+
+  uint8_t mem[1100];
+  pb_buf msg = {mem, sizeof(mem), 0, 0};
+  mrp_build_device_info(conn, &msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "DEVICE_INFO");
+  if (r <= 0)
+    return r;
+  msg.used = 0;
+  msg.bad = 0;
+  mrp_build_set_connection_state(&msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "SET_CONNECTION_STATE");
+  if (r <= 0)
+    return r;
+  msg.used = 0;
+  msg.bad = 0;
+  mrp_build_client_updates_config(&msg);
+  r = send_framed_to_source(conn, sender_stream, &msg, "CLIENT_UPDATES_CONFIG");
+  return r;
+}
+
+// A short pause before relaying a message, outside any lock, so that a burst of MediaRemote traffic
+// on a low-powered device leaves time for the higher-priority playback threads. In microseconds.
+#define MRP_RELAY_PAUSE_US 2000
+
 // A controller has sent messages: pass them to the source on the stream we gave this channel,
 // starting a session for the channel first if it is new.
 void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
@@ -410,10 +675,10 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
   size_t length = 0;
   uint8_t *data = pt_extract_data(req, &length);
   if (data == NULL) {
-    debug(2, "Connection %d (\"%s\"): MRP: POST /command has no params/data.",
-          conn->connection_number, mrp_peer_name(conn));
+    debug_conn(2, conn, "MRP: POST /command has no params/data.");
     return;
   }
+  usleep(MRP_RELAY_PAUSE_US);
 
   int sender_stream = 0, created = 0;
   pthread_mutex_lock(&pt_mutex);
@@ -430,8 +695,7 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
     }
   pthread_mutex_unlock(&pt_mutex);
   if (sender_stream == 0) {
-    debug(2, "Connection %d (\"%s\"): MRP: too many relay streams.", conn->connection_number,
-          mrp_peer_name(conn));
+    debug_conn(2, conn, "MRP: too many relay streams.");
     free(data);
     return;
   }
@@ -447,20 +711,20 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req) {
     free(uuid);
     ssize_t r = pt_post_to_source(create, 0);
     plist_free(create);
-    debug(3,
-          "Connection %d (\"%s\"): MRP: session for controller stream %d requested from the "
-          "source as stream %d, result %zd.",
-          conn->connection_number, mrp_peer_name(conn), controller_stream, sender_stream, r);
+    debug_conn(3, conn,
+               "MRP: session for controller stream %d requested from the source as stream %d, "
+               "result %zd.",
+               controller_stream, sender_stream, r);
   }
 
   log_relayed(conn, 1, controller_stream, sender_stream, data, length);
   plist_t top = pt_data_plist(data, length);
   ssize_t r = pt_post_to_source(top, sender_stream);
   plist_free(top);
-  debug(3,
-        "Connection %d (\"%s\"): MRP: passed %zu bytes from controller stream %d to the source "
-        "(stream %d), result %zd.",
-        conn->connection_number, mrp_peer_name(conn), length, controller_stream, sender_stream, r);
+  debug_conn(3, conn,
+             "MRP: passed %zu bytes from controller stream %d to the source (stream %d), "
+             "result %zd.",
+             length, controller_stream, sender_stream, r);
   free(data);
 }
 
@@ -476,6 +740,7 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
   size_t length = 0;
   uint8_t *data = pt_extract_data(req, &length);
   if (data != NULL) {
+    usleep(MRP_RELAY_PAUSE_US);
     int found = 0;
     pthread_mutex_lock(&pt_mutex);
     for (int i = 0; i < MRP_PT_MAX && !found; i++)
@@ -486,18 +751,16 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
       }
     pthread_mutex_unlock(&pt_mutex);
     if (!found) {
-      debug(3, "Connection %d: MRP: a message from the source for unknown stream %d.",
-            conn->connection_number, sender_stream);
+      debug_conn(3, conn, "MRP: a message from the source for unknown stream %d.", sender_stream);
       log_relayed(conn, 0, 0, sender_stream, data, length);
     }
     free(data);
   }
-  debug(3, "Connection %d: MRP: source stream %d: answered with an empty plist.",
-        conn->connection_number, sender_stream);
+  debug_conn(3, conn, "MRP: source stream %d: answered with an empty plist.", sender_stream);
   plist_t empty = plist_new_dict();
-  plist_to_bin(empty, &resp->content, &resp->contentlength);
+  if (msg_set_plist_content(conn, resp, empty) != 0)
+    resp->respcode = 500;
   plist_free(empty);
-  msg_add_header(resp, "Content-Type", "application/x-apple-binary-plist");
 }
 
 static void pt_forget_connection(rtsp_conn_info *conn) {
@@ -515,8 +778,8 @@ static void pt_close_all(void) {
   for (int i = 0; i < MRP_PT_MAX; i++)
     if (pt_map[i].conn != NULL) {
       rtsp_conn_info *c = pt_map[i].conn;
-      debug(1, "Connection %d (\"%s\"): MRP: closing this relay connection (stream %d).",
-            c->connection_number, mrp_peer_name(c), pt_map[i].controller_stream);
+      debug_conn(2, c, "MRP: closing this relay connection (stream %d).",
+                 pt_map[i].controller_stream);
       if (c->stop == 0)
         close_connection(c);
       pt_map[i].conn = NULL;

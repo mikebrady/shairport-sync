@@ -215,6 +215,7 @@ typedef enum {
 typedef enum {
   connection_setup_awaiting_initialisation, // must be zero
   connection_setup_awaiting_stream_setup,
+  connection_setup_awaiting_stream_teardown,
   connection_classic_setup_done
 } connection_setup_state;
 
@@ -522,9 +523,18 @@ typedef struct {
   uint64_t audio_format;
   uint64_t compression;
   unsigned char *session_key; // needs to be free'd at the end
-  char *ap2_client_name;      // needs to be free'd at teardown phase 2
+  // The client's name. Only the connection's own RTSP thread changes it, using set_ap2_client_name(),
+  // and only while holding ap2_client_name_lock. Any other thread must hold the lock while reading
+  // it: use copy_ap2_client_name() or get_connection_description().
+  char *ap2_client_name; // needs to be free'd at teardown phase 2
+  pthread_mutex_t ap2_client_name_lock;
 #ifdef CONFIG_MRP_RELAY
   int sender_supports_relay;  // 1 if the SETUP said senderSupportsRelay is true
+  volatile int ap2_record_received; // set when a RECORD (AP2) has been received on this connection
+  // what the source said about itself in its initial SETUP; used to describe it in a DEVICE_INFO
+  char *ap2_client_model;        // "model", e.g. "iPhone16,2" -- needs to be free'd
+  char *ap2_client_os_build;     // "osBuildVersion", e.g. "24B156" -- needs to be free'd
+  char *ap2_client_session_uuid; // "sessionCorrelationUUID" -- needs to be free'd
 #endif
   uint64_t type;                  // 96 (Realtime Audio), 103 (Buffered Audio), 130 (Remote Control)
   uint64_t networkTimeTimelineID; // the clock ID used by the player

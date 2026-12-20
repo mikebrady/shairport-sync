@@ -39,6 +39,13 @@ void mrp_relay_handle_command(rtsp_conn_info *conn, rtsp_message *req);
 // Otherwise it does nothing.
 void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp);
 
+// Asks the source on conn (which must be the source's connection, i.e. one that has the event
+// port open) to open a MediaRemote session: sends a remoteConrolSessionCreate on its event channel
+// and, if the source accepts it, DEVICE_INFO (describing the source), SET_CONNECTION_STATE and
+// CLIENT_UPDATES_CONFIG on the new stream, as an AirPort Express does.
+// Returns the result of the last send: zero or negative on failure.
+ssize_t mrp_relay_send_session_create(rtsp_conn_info *conn);
+
 // Asks every controller connection to close, e.g. when the Relay flag has been cleared.
 // It only sets each connection's stop flag and shuts its socket down, so the connection thread
 // exits and cleans up for itself; it does not wait for the threads, so it is safe to call from

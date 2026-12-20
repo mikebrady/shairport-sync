@@ -28,6 +28,7 @@
 
 #include "dacp.h"
 #include "common.h"
+#include "utilities/rtsp_message_utilities.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -305,7 +306,7 @@ int dacp_send_command(const char *command, char **body, size_t *bodysize) {
 
             } else {
 
-              response.body = malloc(2048); // it can resize this if necessary
+              response.body = xmalloc(2048); // it can resize this if necessary
               response.malloced_size = 2048;
               pthread_cleanup_push(malloc_cleanup, &response.body);
 
@@ -444,8 +445,8 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
     dacp_server.connection_family = conn->connection_ip_family;
     dacp_server.scope_id = conn->self_scope_id;
     strncpy(dacp_server.ip_string, conn->client_ip_string, INET6_ADDRSTRLEN);
-    debug(2, "set_dacp_server_information set IP to \"%s\" and DACP id to \"%s\".",
-          dacp_server.ip_string, dacp_server.dacp_id);
+    debug_conn(2, conn, "set_dacp_server_information set IP to \"%s\" and DACP id to \"%s\".",
+               dacp_server.ip_string, dacp_server.dacp_id);
 
     /*
 
@@ -466,8 +467,8 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
         (strncmp(metadata_store.client_ip, conn->client_ip_string, INET6_ADDRSTRLEN) != 0)) {
       if (metadata_store.client_ip)
         free(metadata_store.client_ip);
-      metadata_store.client_ip = strndup(conn->client_ip_string, INET6_ADDRSTRLEN);
-      debug(3, "MH Client IP set to: \"%s\"", metadata_store.client_ip);
+      metadata_store.client_ip = xstrndup(conn->client_ip_string, INET6_ADDRSTRLEN);
+      debug_conn(3, conn, "MH Client IP set to: \"%s\"", metadata_store.client_ip);
       ch = 1;
     }
     metadata_hub_modify_epilog(ch);
@@ -485,12 +486,13 @@ void set_dacp_server_information(rtsp_conn_info *conn) {
     free(dacp_server.active_remote_id);
   if (conn->dacp_active_remote)
     dacp_server.active_remote_id =
-        strdup(conn->dacp_active_remote); // even if the dacp_id remains the same,
-                                          // the active remote will change.
+        xstrdup(conn->dacp_active_remote); // even if the dacp_id remains the same,
+                                           // the active remote will change.
   else
     dacp_server.active_remote_id = NULL;
 
-  debug(3, "set_dacp_server_information set active-remote id to %s.", dacp_server.active_remote_id);
+  debug_conn(3, conn, "set_dacp_server_information set active-remote id to %s.",
+             dacp_server.active_remote_id);
   pthread_cond_signal(&dacp_server_information_cv);
   pthread_mutex_unlock(&dacp_server_information_lock);
 }
@@ -1034,7 +1036,8 @@ void dacp_monitor_start() {
 
   memset(&dacp_server, 0, sizeof(dacp_server_record));
 
-  named_pthread_create(&dacp_monitor_thread, NULL, dacp_monitor_thread_code, NULL, "dacp");
+  if (named_pthread_create(&dacp_monitor_thread, NULL, dacp_monitor_thread_code, NULL, "dacp") != 0)
+    die("could not create the dacp_monitor_thread_code thread.");
   dacp_monitor_initialised = 1;
 }
 
