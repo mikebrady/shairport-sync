@@ -14,7 +14,7 @@ Version 5.8.3-dev-26-g69e74143
 
 Updates to improve security and reliability:
 * Put very short delays in handling event channel traffic to allow the audio handlers get CPU time on low-power devices,
-* Drop UDP packets that that fail authentication,
+* Drop UDP packets that fail authentication,
 * Refuse most requests on unpaired AirPlay 2 connections,
 * Enforce the password from the first request in forced-classic mode,
 * Bounds-check fp-setup and short audio blocks,
