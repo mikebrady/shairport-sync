@@ -1,3 +1,10 @@
+Version 5.8.3-dev-30-g8eddfd94
+==
+**Bug Fix**
+* If Shairport Sync was daemonised with the `-d` command line option, the daemon could not be terminated with SIGTERM or SIGINT. The fix was do defer initialising the exit manager until the daemon had forked from the calling process.
+
+  Thanks to [eur0pa](https://github.com/eur0pa) for the [report](https://github.com/mikebrady/shairport-sync/issues/2365) and the suggested fix.
+
 Version 5.8.3-dev-26-g69e74143
 ==
 **Bug Fixes**
