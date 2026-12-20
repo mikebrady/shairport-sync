@@ -2700,7 +2700,6 @@ const char *av_channel_layout_name(uint64_t channel_layout) {
 #endif
 
 int main(int argc, char **argv) {
-  exit_init(); // initialise the exit handler to give us a clean safe exit on request
   // initialise debug messages stuff -- level 0, no elapsed time, relative time, file and line
   // debug_init(int level, int show_elapsed_time, int show_relative_time, int show_file_and_line)
   debug_init(0, 0, 1, 1, exit_request);
@@ -3064,6 +3063,11 @@ int main(int argc, char **argv) {
 #else
   debug(1, "Startup in Classic AirPlay (aka \"AirPlay 1\") mode.");
 #endif
+
+  // exit_init() creates a thread from which to manage exiting,
+  // therefore it has to be called after any fork, such
+  // as would happen if the libdaemon library is being used
+  exit_init(); // initialise the exit handler to give us a clean safe exit on request
 
   // control-c (SIGINT) cleanly
   struct sigaction act;
