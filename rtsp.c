@@ -529,7 +529,8 @@ static void buf_drain(sized_buffer *buf, ssize_t len) {
 
 static size_t buf_remove(sized_buffer *buf, uint8_t *out, size_t out_len) {
   size_t bytes = (buf->length > out_len) ? out_len : buf->length;
-  memcpy(out, buf->data, bytes);
+  if (bytes > 0) // an empty buffer has a NULL data pointer, which memcpy must not be given
+    memcpy(out, buf->data, bytes);
   buf_drain(buf, bytes);
   return bytes;
 }
