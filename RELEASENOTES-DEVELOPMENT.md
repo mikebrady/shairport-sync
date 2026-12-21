@@ -1,3 +1,12 @@
+Version 5.9
+==
+This is essentially 5.8.3-dev-33-ga74eabc2.
+
+Version 5.8.3-dev-33-ga74eabc2
+==
+**Bug Fix**
+* Fix a harmless (?) bug turned up by a UBSan report -- passing a `NULL` pointer and asking to `memcpy` zero bytes.
+
 Version 5.8.3-dev-30-g8eddfd94
 ==
 **Bug Fix**
@@ -30,7 +39,7 @@ Version 5.8.3-dev-20-gac503d86
   You can opt out or MRP Relay operation by including `--without-mrp-relay` at the `./configuration...` step.
 
 **Other Changes**
-* Tighten up state checking for PTP setup progression.
+* Tighten up state checking for PTP setup progression. Thanks to [baeseungwon1010](https://github.com/baeseungwon1010).
 * Check results of library calls and handle failures more comprehensively.
 * Make improvements to logging connection debug messages.
 
