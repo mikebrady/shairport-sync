@@ -1,3 +1,8 @@
+Version 5.9.1-dev-1-g4ea02235
+==
+**Enhancement**
+* Run a sanity check on Classic AirPlay playback parameters.
+
 Version 5.9
 ==
 This is essentially 5.8.3-dev-33-ga74eabc2.
