@@ -2549,6 +2549,23 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
   pthread_cleanup_pop(1);
 }
 
+// Limits on the audio parameters a client may give for an ALAC stream. Real senders use 352 or 1024
+// frames per packet, 1 or 2 channels (up to 8 are allowed), 16 or 24 bits and 44100 or 48000 Hz. The
+// values are used to size buffers, so they must be in range before they are used. The limits are
+// generous but bounded; they are guesses, and may need to be widened for an unusual sender.
+#define MAX_FRAMES_PER_PACKET 4096
+
+static int audio_frames_per_packet_is_sane(int64_t frames) {
+  return (frames >= 1) && (frames <= MAX_FRAMES_PER_PACKET);
+}
+
+static int audio_sample_rate_is_sane(int64_t rate) { return (rate >= 8000) && (rate <= 384000); }
+
+static int audio_format_is_sane(int64_t channels, int64_t bit_depth, int64_t rate) {
+  return (channels >= 1) && (channels <= 8) && (bit_depth >= 8) && (bit_depth <= 32) &&
+         audio_sample_rate_is_sane(rate);
+}
+
 // A client can make SETUP fail by using up ports or threads, so a failure is answered with an
 // error and the connection is closed. It must not end the program. The label setup_exit is at the
 // end of handle_setup_2.
@@ -2929,6 +2946,16 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
     plist_free(streams_array);                                                                     \
     SETUP_FAILED(__VA_ARGS__);                                                                     \
   } while (0)
+// For values that are not acceptable: a 400 reply rather than a 500.
+#define SETUP_STREAMS_REJECTED(...)                                                                \
+  do {                                                                                             \
+    plist_free(stream0dict);                                                                       \
+    plist_free(streams_array);                                                                     \
+    debug_conn(1, conn, __VA_ARGS__);                                                              \
+    resp->respcode = 400; /* Bad Request */                                                        \
+    conn->stop = 1;                                                                                \
+    goto setup_exit;                                                                               \
+  } while (0)
     
           // get the session key -- it must have one
     
@@ -2979,6 +3006,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
             debug_conn(3, conn, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".",
                        item_value);
+            if (item_value > MAX_FRAMES_PER_PACKET)
+              SETUP_STREAMS_REJECTED("SETUP: spf (frames per packet) of %" PRIu64
+                                     " is out of range.",
+                                     item_value);
             conn->frames_per_packet = item_value;
           } else {
             warn("No frames per packet (spf) property found in setup!");
@@ -3056,6 +3087,9 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             if (item != NULL) {
               plist_get_uint_val(item, &item_value);
               // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
+              if (item_value > INT32_MAX || !audio_sample_rate_is_sane(item_value))
+                SETUP_STREAMS_REJECTED("SETUP: sr (sample rate) of %" PRIu64 " is out of range.",
+                                       item_value);
               conn->input_rate = item_value;
               debug_conn(4, conn, "Set conn->input_rate: %u.", conn->input_rate);
             } else {
@@ -3065,6 +3099,10 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             item = plist_dict_get_item(stream0, "spf"); // samples per frame
             if (item != NULL) {
               plist_get_uint_val(item, &item_value);
+              if (item_value > MAX_FRAMES_PER_PACKET)
+                SETUP_STREAMS_REJECTED("SETUP: spf (frames per packet) of %" PRIu64
+                                       " is out of range.",
+                                       item_value);
               conn->frames_per_packet = item_value;
               debug_conn(4, conn, "Set conn->frames_per_packet: %u.", conn->frames_per_packet);
             } else {
@@ -3852,18 +3890,29 @@ static void handle_announce(rtsp_conn_info *conn, rtsp_message *req, rtsp_messag
         while ((found = strsep(&pfmtp, " \t")) != NULL && i < max_param) {
           conn->stream.fmtp[i++] = atoi(found);
         }
-        // here we should check the sanity of the fmtp values
-        // for (i = 0; i < sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]); i++)
-        //  debug(1,"  fmtp[%2d] is: %10d",i,conn->stream.fmtp[i]);
-  
-        // set the parameters of the player (as distinct from the parameters of the decoder -- that's
-        // done later).
-        conn->frames_per_packet = conn->stream.fmtp[1]; // number of audio frames per packet.
-        conn->input_rate = conn->stream.fmtp[11];
-        debug_conn(2, conn, "Set conn->input_rate: %u.", conn->input_rate);
-        conn->input_num_channels = conn->stream.fmtp[7];
-        conn->input_bit_depth = conn->stream.fmtp[3];
-        conn->input_bytes_per_frame = conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
+        // The fmtp values size the audio buffers and configure the decoder, so refuse a stream whose
+        // values are not sane.
+        if ((audio_frames_per_packet_is_sane(conn->stream.fmtp[1]) == 0) ||
+            (audio_format_is_sane(conn->stream.fmtp[7], conn->stream.fmtp[3],
+                                  conn->stream.fmtp[11]) == 0)) {
+          debug_conn(1, conn,
+                     "ANNOUNCE: unacceptable ALAC parameters -- frames per packet %d, channels %d, "
+                     "bit depth %d, sample rate %d.",
+                     conn->stream.fmtp[1], conn->stream.fmtp[7], conn->stream.fmtp[3],
+                     conn->stream.fmtp[11]);
+          conn->stream.type = ast_unknown;
+          resp->respcode = 400; // Bad Request
+        } else {
+          // set the parameters of the player (as distinct from the parameters of the decoder --
+          // that's done later).
+          conn->frames_per_packet = conn->stream.fmtp[1]; // number of audio frames per packet.
+          conn->input_rate = conn->stream.fmtp[11];
+          debug_conn(2, conn, "Set conn->input_rate: %u.", conn->input_rate);
+          conn->input_num_channels = conn->stream.fmtp[7];
+          conn->input_bit_depth = conn->stream.fmtp[3];
+          conn->input_bytes_per_frame =
+              conn->input_num_channels * ((conn->input_bit_depth + 7) / 8);
+        }
       }
   
       if ((resp->respcode == 200) && (conn->stream.type != ast_unknown)) {

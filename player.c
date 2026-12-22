@@ -4240,10 +4240,10 @@ void *player_thread_func(void *arg) {
 #ifdef CONFIG_AIRPLAY_2
                     if (conn->ap2_audio_buffer_minimum_size > 10 * 1024)
                       statistics_item("Min Buffer Size", "%*" PRIu32 "k", 14,
-                                      conn->ap2_audio_buffer_minimum_size / 1024);
+                                      (uint32_t)(conn->ap2_audio_buffer_minimum_size / 1024));
                     else
                       statistics_item("Min Buffer Size", "%*" PRIu32 "", 15,
-                                      conn->ap2_audio_buffer_minimum_size);
+                                      (uint32_t)conn->ap2_audio_buffer_minimum_size);
 #else
                     statistics_item("N/A", "   "); // dummy -- should never be visible
 #endif
