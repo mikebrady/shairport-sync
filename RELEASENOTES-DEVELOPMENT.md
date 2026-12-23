@@ -1,3 +1,8 @@
+Version 5.9.1-dev-3-gf9eaad85
+==
+**Enhancement**
+* Ensure the Classic AirPlay playback sanity check applies to classic-only builds and to forced-classic operation.
+
 Version 5.9.1-dev-1-g4ea02235
 ==
 **Enhancement**
