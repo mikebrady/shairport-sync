@@ -2469,6 +2469,23 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   }
 }
 
+// Limits on the audio parameters a client may give for an ALAC stream. Real senders use 352 or 1024
+// frames per packet, 1 or 2 channels (up to 8 are allowed), 16 or 24 bits and 44100 or 48000 Hz. The
+// values are used to size buffers, so they must be in range before they are used. The limits are
+// generous but bounded; they are guesses, and may need to be widened for an unusual sender.
+#define MAX_FRAMES_PER_PACKET 4096
+
+static int audio_frames_per_packet_is_sane(int64_t frames) {
+  return (frames >= 1) && (frames <= MAX_FRAMES_PER_PACKET);
+}
+
+static int audio_sample_rate_is_sane(int64_t rate) { return (rate >= 8000) && (rate <= 384000); }
+
+static int audio_format_is_sane(int64_t channels, int64_t bit_depth, int64_t rate) {
+  return (channels >= 1) && (channels <= 8) && (bit_depth >= 8) && (bit_depth <= 32) &&
+         audio_sample_rate_is_sane(rate);
+}
+
 #ifdef CONFIG_AIRPLAY_2
 
 #ifdef CONFIG_METADATA
@@ -2547,23 +2564,6 @@ static void log_remote_control_origin(rtsp_conn_info *conn) {
                principal_conn->connection_number, principal_name, src_ip);
   }
   pthread_cleanup_pop(1);
-}
-
-// Limits on the audio parameters a client may give for an ALAC stream. Real senders use 352 or 1024
-// frames per packet, 1 or 2 channels (up to 8 are allowed), 16 or 24 bits and 44100 or 48000 Hz. The
-// values are used to size buffers, so they must be in range before they are used. The limits are
-// generous but bounded; they are guesses, and may need to be widened for an unusual sender.
-#define MAX_FRAMES_PER_PACKET 4096
-
-static int audio_frames_per_packet_is_sane(int64_t frames) {
-  return (frames >= 1) && (frames <= MAX_FRAMES_PER_PACKET);
-}
-
-static int audio_sample_rate_is_sane(int64_t rate) { return (rate >= 8000) && (rate <= 384000); }
-
-static int audio_format_is_sane(int64_t channels, int64_t bit_depth, int64_t rate) {
-  return (channels >= 1) && (channels <= 8) && (bit_depth >= 8) && (bit_depth <= 32) &&
-         audio_sample_rate_is_sane(rate);
 }
 
 // A client can make SETUP fail by using up ports or threads, so a failure is answered with an
@@ -3006,7 +3006,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             // see https://emanuelecozzi.net/docs/airplay2/audio/ for values
             debug_conn(3, conn, "Frames per packet (aka spf (\"samples per frame\"?): %" PRId64 ".",
                        item_value);
-            if (item_value > MAX_FRAMES_PER_PACKET)
+            if (!audio_frames_per_packet_is_sane((int64_t)item_value))
               SETUP_STREAMS_REJECTED("SETUP: spf (frames per packet) of %" PRIu64
                                      " is out of range.",
                                      item_value);
@@ -3099,7 +3099,7 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             item = plist_dict_get_item(stream0, "spf"); // samples per frame
             if (item != NULL) {
               plist_get_uint_val(item, &item_value);
-              if (item_value > MAX_FRAMES_PER_PACKET)
+              if (!audio_frames_per_packet_is_sane((int64_t)item_value))
                 SETUP_STREAMS_REJECTED("SETUP: spf (frames per packet) of %" PRIu64
                                        " is out of range.",
                                        item_value);
