@@ -7,6 +7,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     
+# Least privilege: these jobs only need to read the repository.
+permissions:
+  contents: read
+
 jobs:
   build:
 
