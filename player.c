@@ -1229,7 +1229,7 @@ int64_t avframe_to_audio(rtsp_conn_info *conn, AVFrame *decoded_frame, uint8_t *
     // the number of samples input if the output rate is different from the input
     // now, allocate a buffer and transfer the audio into it.
 
-    ssize_t sample_buffer_size = conn->resampler_output_bytes_per_sample *
+    ssize_t sample_buffer_size = (size_t)conn->resampler_output_bytes_per_sample *
                                  CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                                  samples_generated;
     void *sample_buffer = xmalloc(sample_buffer_size);
@@ -1654,7 +1654,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
       // Use the selected decoder
       if ((config.decoder_in_use == 1 << decoder_hammerton) ||
           (config.decoder_in_use == 1 << decoder_apple_alac)) {
-        abuf->data = malloc(conn->frames_per_packet * conn->input_bytes_per_frame);
+        abuf->data = malloc((size_t)conn->frames_per_packet * conn->input_bytes_per_frame);
         if (abuf->data != NULL) {
           input_packets_used = unencrypted_packet_decode(conn, data_to_use, len, abuf->data);
           abuf->length = input_packets_used; // native decoders do not resample
@@ -2621,7 +2621,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                         void *silence;
                         if (fs > 0) {
                           silence = malloc(
-                              sps_format_sample_size(
+                              (size_t)sps_format_sample_size(
                                   FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                               CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                               fs);
@@ -2684,7 +2684,7 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
                       fs = frame_gap;
 
                     silence = malloc(
-                        sps_format_sample_size(
+                        (size_t)sps_format_sample_size(
                             FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                         CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) * fs);
                     if (silence == NULL)
@@ -3908,7 +3908,7 @@ void *player_thread_func(void *arg) {
             conn->last_seqno_read++; // manage the packet out of sequence minder
 
             void *silence =
-                malloc(sps_format_sample_size(
+                malloc((size_t)sps_format_sample_size(
                            FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                        CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                        conn->frames_per_packet);
@@ -3942,7 +3942,7 @@ void *player_thread_func(void *arg) {
               die("Failed to allocate memory for the transition buffer.");
             // size change
             conn->outbuf =
-                malloc(sps_format_sample_size(
+                malloc((size_t)sps_format_sample_size(
                            FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                        CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                        ((inframe->length) * conn->output_sample_ratio + INTERPOLATION_LIMIT));
@@ -4589,7 +4589,7 @@ void *player_thread_func(void *arg) {
                     skipping_frames_at_start_of_play = 0;
                     int64_t gap = -gap_to_fix;
                     void *silence = malloc(
-                        sps_format_sample_size(
+                        (size_t)sps_format_sample_size(
                             FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration)) *
                         CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) * gap);
                     if (silence == NULL) {
@@ -5015,7 +5015,7 @@ void *player_thread_func(void *arg) {
                         debug_conn(3, conn, "skipping a packet of %u frames.", play_samples);
                         debug_print_buffer(
                             4, conn->outbuf,
-                            play_samples *
+                            (size_t)play_samples *
                                 CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                                 sps_format_sample_size(FORMAT_FROM_ENCODED_FORMAT(
                                     config.current_output_configuration)));
@@ -5023,7 +5023,7 @@ void *player_thread_func(void *arg) {
                       } else {
 
                         size_t bytes_to_skip =
-                            frames_to_skip *
+                            (size_t)frames_to_skip *
                             CHANNELS_FROM_ENCODED_FORMAT(config.current_output_configuration) *
                             sps_format_sample_size(
                                 FORMAT_FROM_ENCODED_FORMAT(config.current_output_configuration));

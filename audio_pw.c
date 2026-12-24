@@ -948,7 +948,7 @@ static void on_process(void *userdata) {
       // note: the requested field is the number of frames, not bytes, requested
       int max_possible_frames = SPA_MIN(b->requested, buf->datas[0].maxsize / stride);
 
-      size_t bytes_we_can_transfer = max_possible_frames * stride;
+      size_t bytes_we_can_transfer = (size_t)max_possible_frames * stride;
       // this should really be dithered silence
       memset(dest, 0, bytes_we_can_transfer); // quieten everything
 
@@ -989,7 +989,7 @@ static void on_process(void *userdata) {
 
       buf->datas[0].chunk->offset = 0;
       buf->datas[0].chunk->stride = stride;
-      buf->datas[0].chunk->size = n_frames * stride;
+      buf->datas[0].chunk->size = (uint32_t)n_frames * stride;
       pw_stream_queue_buffer(local_data->stream, b);
 
     } // (else the first data block does not contain a data pointer)

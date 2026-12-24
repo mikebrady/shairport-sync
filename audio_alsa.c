@@ -492,7 +492,7 @@ static int precision_delay_available() {
 
     int frames_of_silence = 4410;
     size_t size_of_silence_buffer =
-        frames_of_silence *
+        (size_t)frames_of_silence *
         fr[FORMAT_FROM_ENCODED_FORMAT(current_encoded_output_format)].sample_size *
         CHANNELS_FROM_ENCODED_FORMAT(current_encoded_output_format);
     void *silence = malloc(size_of_silence_buffer);
@@ -2356,7 +2356,7 @@ static void *alsa_buffer_monitor_thread_code(__attribute__((unused)) void *arg) 
         int frames_of_silence = buffer_size_threshold - buffer_size +
                                 RATE_FROM_ENCODED_FORMAT(current_encoded_output_format) / 10;
         size_of_silence_buffer =
-            frames_of_silence *
+            (size_t)frames_of_silence *
             fr[FORMAT_FROM_ENCODED_FORMAT(current_encoded_output_format)].sample_size *
             CHANNELS_FROM_ENCODED_FORMAT(current_encoded_output_format);
         void *silence = calloc(size_of_silence_buffer, 1);
