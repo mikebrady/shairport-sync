@@ -60,6 +60,7 @@
 #include <avahi-client/lookup.h>
 #include <avahi-common/alternative.h>
 #include <avahi-common/address.h>
+#include <avahi-common/domain.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <strings.h>
@@ -82,7 +83,14 @@ void threaded_poll_unlock(void *arg) { avahi_threaded_poll_unlock((AvahiThreaded
 typedef struct {
   AvahiServiceBrowser *service_browser;
   char *dacp_id;
+  char service_name[AVAHI_LABEL_MAX]; // the sender's DACP service, once the browser has seen it
+  uint64_t next_lookup_ns;            // when to go on searching if there's still no port
 } dacp_browser_struct;
+
+// The next step after the first lookup comes soon, later lookups after the 5
+// seconds in which Avahi gives up on the one before.
+#define DACP_BROWSE_DELAY_NS ((uint64_t)1500000000)
+#define DACP_LOOKUP_INTERVAL_NS ((uint64_t)6000000000)
 
 dacp_browser_struct private_dbs;
 
@@ -101,6 +109,22 @@ static int dacp_ids_match(const char *a, const char *b) {
   while (*b == '0')
     b++;
   return strcasecmp(a, b) == 0;
+}
+
+static void browse_callback(AvahiServiceBrowser *b, AvahiIfIndex interface, AvahiProtocol protocol,
+                            AvahiBrowserEvent event, const char *name, const char *type,
+                            const char *domain, AvahiLookupResultFlags flags, void *userdata);
+
+// Browse for DACP services. Call it with the Avahi threaded-poll lock held.
+static void start_dacp_browser(dacp_browser_struct *dbs) {
+  if (dbs->service_browser)
+    avahi_service_browser_free(dbs->service_browser);
+  if (!(dbs->service_browser =
+            avahi_service_browser_new(client, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, "_dacp._tcp",
+                                      NULL, 0, browse_callback, (void *)dbs))) {
+    warn("failed to create avahi service browser: %s\n",
+         avahi_strerror(avahi_client_errno(client)));
+  }
 }
 
 static void resolve_callback(AvahiServiceResolver *r, AVAHI_GCC_UNUSED AvahiIfIndex interface,
@@ -144,6 +168,8 @@ static void resolve_callback(AvahiServiceResolver *r, AVAHI_GCC_UNUSED AvahiIfIn
           snprintf(port_in_chars, 7, "%u", lport);
           send_ssnc_metadata('dapo', port_in_chars, strlen(port_in_chars), 0);
 #endif
+          if (dbs->service_browser == NULL) // to hear when the service goes away
+            start_dacp_browser(dbs);
         }
       } else {
         debug(1, "Resolve callback: Can't see a DACP string in a DACP Record!");
@@ -171,6 +197,12 @@ static void browse_callback(AvahiServiceBrowser *b, AvahiIfIndex interface, Avah
   case AVAHI_BROWSER_NEW:
     // debug(1, "browse_callback: avahi_service_resolver_new for service '%s' of type '%s' in domain
     // '%s'.", name, type, domain);
+    {
+      dacp_browser_struct *dbs = (dacp_browser_struct *)userdata;
+      const char *id = strstr(name, "iTunes_Ctrl_");
+      if (id && dbs->dacp_id && dacp_ids_match(id + strlen("iTunes_Ctrl_"), dbs->dacp_id))
+        snprintf(dbs->service_name, sizeof(dbs->service_name), "%s", name);
+    }
     /* We ignore the returned resolver object. In the callback
        function we free it. If the server is terminated before
        the callback function is called the server will free
@@ -681,13 +713,44 @@ void avahi_dacp_monitor_start(void) {
   return;
 }
 
+// Look up the sender's DACP service by name. Browsing isn't enough: a browser's
+// query lists the services Avahi already knows, and some networks don't pass on
+// the answer to such a query. This one doesn't list any, as long as it isn't
+// sent together with a browser's: so look up first, and browse later.
+// Call it with the Avahi threaded-poll lock held.
+static void look_up_dacp_service(dacp_browser_struct *dbs) {
+  char name[AVAHI_LABEL_MAX];
+  if (dbs->service_name[0] != '\0')
+    snprintf(name, sizeof(name), "%s", dbs->service_name);
+  else
+    snprintf(name, sizeof(name), "iTunes_Ctrl_%s", dbs->dacp_id);
+  debug(2, "DACP ID \"%s\": look up \"%s\".", dbs->dacp_id, name);
+  // resolve_callback frees the resolver
+  if (!(avahi_service_resolver_new(client, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, name, "_dacp._tcp",
+                                   NULL, AVAHI_PROTO_UNSPEC, 0, resolve_callback, (void *)dbs)))
+    debug(1, "Failed to look up service '%s': %s.", name,
+          avahi_strerror(avahi_client_errno(client)));
+}
+
+// The DACP monitor keeps calling this while it has no port for the ID.
 void avahi_dacp_monitor_set_id(const char *dacp_id) {
   // debug(1, "avahi_dacp_monitor_set_id: Search for DACP ID \"%s\".", t);
   dacp_browser_struct *dbs = &private_dbs;
 
   if (((dbs->dacp_id) && (dacp_id) && (strcmp(dbs->dacp_id, dacp_id) == 0)) ||
       ((dbs->dacp_id == NULL) && (dacp_id == NULL))) {
-    debug(3, "no change...");
+    uint64_t now = get_absolute_time_in_ns();
+    if ((dacp_id != NULL) && (now >= dbs->next_lookup_ns)) {
+      dbs->next_lookup_ns = now + DACP_LOOKUP_INTERVAL_NS;
+      pthread_avahi_threaded_poll_lock_and_push(tpoll);
+      if (dbs->service_browser == NULL)
+        start_dacp_browser(dbs); // finds a service whose name differs in leading zeroes
+      else
+        look_up_dacp_service(dbs);
+      pthread_cleanup_pop(1); // unlock the avahi_threaded_poll_lock
+    } else {
+      debug(3, "no change...");
+    }
   } else {
     if (dbs->dacp_id)
       free(dbs->dacp_id);
@@ -699,15 +762,13 @@ void avahi_dacp_monitor_set_id(const char *dacp_id) {
         dbs->dacp_id = t;
         pthread_avahi_threaded_poll_lock_and_push(tpoll);
         // avahi_threaded_poll_lock(tpoll);
-        if (dbs->service_browser)
+        dbs->service_name[0] = '\0';
+        dbs->next_lookup_ns = get_absolute_time_in_ns() + DACP_BROWSE_DELAY_NS;
+        if (dbs->service_browser) {
           avahi_service_browser_free(dbs->service_browser);
-
-        if (!(dbs->service_browser =
-                  avahi_service_browser_new(client, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC,
-                                            "_dacp._tcp", NULL, 0, browse_callback, (void *)dbs))) {
-          warn("failed to create avahi service browser: %s\n",
-               avahi_strerror(avahi_client_errno(client)));
+          dbs->service_browser = NULL;
         }
+        look_up_dacp_service(dbs);
         pthread_cleanup_pop(1); // unlock the avahi_threaded_poll_lock
         // avahi_threaded_poll_unlock(tpoll);
         debug(2, "dacp_monitor for \"%s\"", dacp_id);
