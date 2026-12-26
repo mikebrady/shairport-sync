@@ -427,6 +427,12 @@ void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t le
         mqtt_publish("playing", "0", 1);
         mqtt_publish("play_end", data, length);
         break;
+      case 'paus': // an AirPlay 2 buffered stream has paused
+        mqtt_publish("playing", "0", 1);
+        break;
+      case 'pres': // an AirPlay 2 buffered stream has resumed
+        mqtt_publish("playing", "1", 1);
+        break;
       case 'pfls':
         mqtt_publish("play_flush", data, length);
         break;
