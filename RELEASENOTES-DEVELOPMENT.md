@@ -1,3 +1,9 @@
+Version 5.9.1-dev-6-g74e78ec6
+==
+**Minor Updates**
+* Add permissions to some of the existing GitHub workflows.
+* Fix the causes of harmless but intrusive CodeQL messages.
+
 Version 5.9.1-dev-3-gf9eaad85
 ==
 **Enhancement**
