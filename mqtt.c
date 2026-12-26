@@ -39,6 +39,24 @@ pthread_t metadata_mqtt_thread;
 struct mosquitto *global_mosq = NULL;
 int connected = 0;
 
+// these are kept up to date even when there is no connection, so that the right values can be
+// published on connecting
+static pthread_mutex_t mqtt_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int mqtt_state_active = 0;
+static int mqtt_state_playing = 0;
+
+static void mqtt_publish_state(char *topic, int state) {
+  mqtt_publish(topic, state ? "1" : "0", 1);
+}
+
+static void mqtt_update_state(int *state, char *topic, int new_state) {
+  pthread_mutex_lock(&mqtt_state_mutex);
+  *state = new_state;
+  if ((global_mosq != NULL) && (connected == 1) && (config.mqtt_publish_parsed))
+    mqtt_publish_state(topic, new_state);
+  pthread_mutex_unlock(&mqtt_state_mutex);
+}
+
 // mosquitto logging
 void _cb_log(__attribute__((unused)) struct mosquitto *mosq, __attribute__((unused)) void *userdata,
              int level, const char *str) {
@@ -149,8 +167,17 @@ void on_disconnect(__attribute__((unused)) struct mosquitto *mosq,
 
 void on_connect(struct mosquitto *mosq, __attribute__((unused)) void *userdata,
                 __attribute__((unused)) int rc) {
+  pthread_mutex_lock(&mqtt_state_mutex);
   connected = 1;
   debug(2, "[MQTT]: connected");
+
+  // the broker may have out-of-date retained values, e.g. after a crash, so update them
+  if (config.mqtt_publish_parsed) {
+    mqtt_publish_state("active", mqtt_state_active);
+    mqtt_publish_state("playing", mqtt_state_playing);
+    mqtt_publish("status", "online", strlen("online"));
+  }
+  pthread_mutex_unlock(&mqtt_state_mutex);
 
   // subscribe if requested
   if (config.mqtt_enable_remote) {
@@ -331,6 +358,25 @@ void mqtt_publish(char *topic, char *data_in, uint32_t length_in) {
 
 // handler for incoming metadata
 void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t length) {
+  if (type == 'ssnc') {
+    switch (code) {
+    case 'abeg':
+      mqtt_update_state(&mqtt_state_active, "active", 1);
+      break;
+    case 'aend':
+      mqtt_update_state(&mqtt_state_active, "active", 0);
+      break;
+    case 'pbeg':
+    case 'prsm':
+    case 'pres': // an AirPlay 2 buffered stream has resumed
+      mqtt_update_state(&mqtt_state_playing, "playing", 1);
+      break;
+    case 'pend':
+    case 'paus': // an AirPlay 2 buffered stream has paused
+      mqtt_update_state(&mqtt_state_playing, "playing", 0);
+      break;
+    }
+  }
   if (global_mosq == NULL || connected != 1) {
     debug(3, "[MQTT]: Client not connected, skipping metadata handling");
     return;
@@ -382,14 +428,12 @@ void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t le
     } else if (type == 'ssnc') {
       switch (code) {
       case 'abeg':
-        mqtt_publish("active", "1", 1);
         mqtt_publish("active_start", data, length);
         break;
       case 'acre':
         mqtt_publish("active_remote_id", data, length);
         break;
       case 'aend':
-        mqtt_publish("active", "0", 1);
         mqtt_publish("active_end", data, length);
         break;
       case 'clip':
@@ -420,18 +464,10 @@ void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t le
         mqtt_publish("output_frame_rate", data, length);
         break;
       case 'pbeg':
-        mqtt_publish("playing", "1", 1);
         mqtt_publish("play_start", data, length);
         break;
       case 'pend':
-        mqtt_publish("playing", "0", 1);
         mqtt_publish("play_end", data, length);
-        break;
-      case 'paus': // an AirPlay 2 buffered stream has paused
-        mqtt_publish("playing", "0", 1);
-        break;
-      case 'pres': // an AirPlay 2 buffered stream has resumed
-        mqtt_publish("playing", "1", 1);
         break;
       case 'pfls':
         mqtt_publish("play_flush", data, length);
@@ -442,7 +478,6 @@ void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t le
         }
         break;
       case 'prsm':
-        mqtt_publish("playing", "1", 1);
         mqtt_publish("play_resume", data, length);
         break;
       case 'pvol':
@@ -501,6 +536,17 @@ int initialise_mqtt() {
 
   mosquitto_disconnect_callback_set(global_mosq, on_disconnect);
   mosquitto_connect_callback_set(global_mosq, on_connect);
+
+  // The broker publishes this "last will" when the connection ends without a DISCONNECT message.
+  // Shairport Sync never sends one, so this covers normal termination too.
+  if (config.mqtt_publish_parsed) {
+    char statustopic[strlen(config.mqtt_topic) + sizeof("/status")];
+    snprintf(statustopic, sizeof(statustopic), "%s/status", config.mqtt_topic);
+    if (mosquitto_will_set(global_mosq, statustopic, strlen("offline"), "offline", 0,
+                           config.mqtt_publish_retain) != MOSQ_ERR_SUCCESS)
+      inform("[MQTT]: Could not set the last will.");
+  }
+
   if (mosquitto_connect(global_mosq, config.mqtt_hostname, config.mqtt_port, keepalive)) {
     inform("[MQTT]: Could not establish a mqtt connection");
   }

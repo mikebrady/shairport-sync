@@ -138,6 +138,14 @@ The MQTT service can parse the above raw messages into a subset of human-readabl
 * `title` -- text of song title
 * `volume` -- The volume is sent as a string -- "airplay_volume,volume,lowest_volume,highest_volume", where "volume", "lowest_volume" and "highest_volume" are given in dB. (see above)
 
+The following topics give the present state of Shairport Sync. They are published whenever Shairport Sync connects to the broker, and `active` and `playing` are published again as they change:
+
+* `status` -- `online` when Shairport Sync is connected to the broker, `offline` when it is not. The `offline` message is an MQTT "last will". The broker publishes it as soon as Shairport Sync terminates or crashes. If the device loses power or its network connection, the broker publishes it after about 90 seconds.
+* `active` -- `1` during an active AirPlay session, `0` otherwise
+* `playing` -- `1` while playing, `0` when stopped or paused
+
+Set `publish_retain` to `"yes"` if subscribers need to know the present state as soon as they subscribe.
+
 Additionally, empty messages (`--`) at the following topics are published.
 
 * `play_start` -- fired at the begining of every song
