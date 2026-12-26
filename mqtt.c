@@ -430,6 +430,12 @@ void mqtt_process_metadata(uint32_t type, uint32_t code, char *data, uint32_t le
       case 'abeg':
         mqtt_publish("active_start", data, length);
         break;
+      case 'apst':
+        mqtt_publish("player_statistics", data, length);
+        break;
+      case 'arst':
+        mqtt_publish("receiver_statistics", data, length);
+        break;
       case 'acre':
         mqtt_publish("active_remote_id", data, length);
         break;

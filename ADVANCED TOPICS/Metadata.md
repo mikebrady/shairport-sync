@@ -19,8 +19,9 @@ The remaining bytes of the packet, if any, make up the raw value of the metadata
 
 ## Receiver measurements
 
-With metadata enabled, Shairport Sync sends these `ssnc` events. Each value is
-three decimal integers separated by `/`.
+With metadata enabled and `bitrate_stats_interval` in the `metadata` section of the
+configuration file set to a non-zero number of seconds, Shairport Sync sends these `ssnc`
+events. Each value is a list of decimal numbers separated by `/`.
 
 ### `abrt`: audio bitrate
 
@@ -66,7 +67,34 @@ The late count records blocks arriving too late for playback. The retry count
 records Shairport resend requests, not TCP retransmissions. These counters do
 not measure all network loss, decoder failures, or audible interruptions.
 
-Both events use the existing metadata queue without waiting for space. A full
+### `apst`: audio player statistics
+
+The value is `sync_error/corrections/dac_queue/input_buffer/underruns/resyncs`.
+For example, `-0.41/22.7/195.7/1548.5/0/0`. It is sent just after `arst`, once some audio
+has been played. The first four items show whether play is healthy. They cover the time
+since the previous report:
+
+| Item | Meaning | In normal operation |
+| :--- | :--- | :--- |
+| `sync_error` | Average sync error in milliseconds. Positive means late. | Within the drift tolerance, 2 ms by default. |
+| `corrections` | Frames added or removed to stay in sync, in frames per million. | Low and steady. |
+| `dac_queue` | Least audio in the output device's queue, in milliseconds. | Near the desired backend buffer length, 200 ms by default for ALSA. |
+| `input_buffer` | Least audio waiting in the player's input buffer, in milliseconds. | Steady and well above zero. |
+
+The last two items are totals for the play session and stay at zero if all is well:
+
+* `underruns` counts the times the output device's queue was found to be empty during play.
+* `resyncs` counts the times the sync error went beyond the resync threshold, so that audio
+had to be dropped or play had to be restarted.
+
+Some backends, e.g. `pipe` and `stdout`, can't tell how much audio is in the output device's
+queue. With those, `sync_error` and `dac_queue` are `n/a`, and `underruns` and `resyncs` stay at
+zero. With other backends, `underruns` relies on the backend reporting an empty queue.
+
+For AirPlay 2 buffered streams, `input_buffer` is the decoded audio only. Audio that has been
+received but not yet decoded is not included.
+
+These events use the existing metadata queue without waiting for space. A full
 queue can drop a report, so consumers should allow missing or delayed updates.
 These queues are shared with other metadata and are bounded to 500 messages per
 output. With no pipe reader, the metadata worker discards undeliverable messages.

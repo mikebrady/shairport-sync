@@ -3764,6 +3764,9 @@ void *player_thread_func(void *arg) {
 
   conn->first_packet_timestamp = 0;
   conn->missing_packets = conn->late_packets = conn->too_late_packets = conn->resend_requests = 0;
+#ifdef CONFIG_METADATA
+  reset_player_meter(conn);
+#endif
   int sync_error_out_of_bounds =
       0; // number of times in a row that there's been a serious sync error
 
@@ -4136,6 +4139,9 @@ void *player_thread_func(void *arg) {
 
             int16_t bo = conn->ab_write - conn->ab_read; // do this in 16 bits
             conn->buffer_occupancy = bo;                 // 32 bits
+#ifdef CONFIG_METADATA
+            account_buffer_size(conn, (uint64_t)conn->buffer_occupancy * inframe->length);
+#endif
 
             if (conn->buffer_occupancy < minimum_buffer_occupancy)
               minimum_buffer_occupancy = conn->buffer_occupancy;
@@ -4414,6 +4420,9 @@ void *player_thread_func(void *arg) {
                 if (current_delay < minimum_dac_queue_size) {
                   minimum_dac_queue_size = current_delay; // update for display later
                 }
+#ifdef CONFIG_METADATA
+                account_dac_queue_size(conn, current_delay);
+#endif
               } else {
                 current_delay = 0;
                 if ((resp == sps_extra_code_output_stalled) &&
@@ -4641,6 +4650,9 @@ void *player_thread_func(void *arg) {
                   }
                   last_sample_index = conn->sync_samples_index;
                   sync_samples[conn->sync_samples_index] = sync_error_ns;
+#ifdef CONFIG_METADATA
+                  account_sync_error(conn, sync_error_ns);
+#endif
                   conn->sync_samples_count++;
                   conn->sync_samples_index = (conn->sync_samples_index + 1) % SYNC_HISTORY_LENGTH;
 
@@ -4761,6 +4773,9 @@ void *player_thread_func(void *arg) {
               } else {
                 sync_error_out_of_bounds = 0;
               }
+#ifdef CONFIG_METADATA
+              account_out_of_sync(conn, sync_error_out_of_bounds != 0);
+#endif
 
               if (sync_error_out_of_bounds != 0) {
                 debug_conn(2, conn,
@@ -5183,6 +5198,9 @@ void *player_thread_func(void *arg) {
             }
           }
           tsum_of_frames = tsum_of_frames + frames_played;
+#ifdef CONFIG_METADATA
+          account_frames_played(conn, frames_played, amount_to_stuff);
+#endif
           if (frames_played) {
             number_of_statistics++;
             frames_since_last_stats_logged += frames_played;

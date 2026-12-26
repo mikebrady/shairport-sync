@@ -1644,6 +1644,8 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
         activity_monitor_signify_activity(1);
 
 #ifdef CONFIG_METADATA
+        if (conn->ap2_play_enabled == 0)
+          reset_input_bitrate(conn); // the DAC queue may have emptied during the pause
         send_ssnc_metadata('pres', NULL, 0, 1); // resume -- contains cancellation points
 #endif
         conn->ap2_play_enabled = 1;

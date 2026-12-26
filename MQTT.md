@@ -146,6 +146,11 @@ The following topics give the present state of Shairport Sync. They are publishe
 
 Set `publish_retain` to `"yes"` if subscribers need to know the present state as soon as they subscribe.
 
+If `bitrate_stats_interval` in the `metadata` section is non-zero, these topics are published at that interval, in seconds, during play. See [Receiver measurements](ADVANCED%20TOPICS/Metadata.md#receiver-measurements) for details:
+
+* `player_statistics` -- `sync_error/corrections/dac_queue/input_buffer/underruns/resyncs`, as in the `apst` metadata
+* `receiver_statistics` -- `missing/too_late/retries`, as in the `arst` metadata
+
 Additionally, empty messages (`--`) at the following topics are published.
 
 * `play_start` -- fired at the begining of every song

@@ -32,6 +32,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int audio_bitrate_reset(audio_bitrate_meter *meter) {
   int had_data = meter->have_packet;
@@ -151,6 +152,94 @@ void account_input_bitrate(rtsp_conn_info *conn, uint32_t ssrc, uint64_t bytes, 
   pthread_cleanup_pop(1);
 }
 
+static void start_player_meter_interval(audio_player_meter *meter) {
+  audio_player_meter new_meter = {0};
+  new_meter.underruns = meter->underruns;
+  new_meter.resyncs = meter->resyncs;
+  new_meter.dac_queue_was_empty = meter->dac_queue_was_empty;
+  new_meter.was_out_of_sync = meter->was_out_of_sync;
+  new_meter.generation = meter->generation;
+  *meter = new_meter;
+}
+
+void reset_player_meter(rtsp_conn_info *conn) {
+  conn->player_meter = (audio_player_meter){0};
+  conn->player_meter.dac_queue_was_empty = 1;
+}
+
+void account_buffer_size(rtsp_conn_info *conn, uint64_t frames) {
+  audio_player_meter *meter = &conn->player_meter;
+  uint64_t generation = 0;
+  pthread_mutex_lock_and_cleanup_push(&conn->flush_mutex);
+  generation = conn->input_bitrate_generation;
+  pthread_cleanup_pop(1);
+  if (meter->generation != generation) {
+    /* Play was paused, flushed or restarted, so the buffers may have emptied as a matter of
+     * course. Start again, and don't take an empty DAC queue to be an underrun until some audio
+     * has been seen in it. */
+    meter->generation = generation;
+    start_player_meter_interval(meter);
+    meter->dac_queue_was_empty = 1;
+  }
+  if (!meter->have_buffer_size || frames < meter->minimum_buffer_size)
+    meter->minimum_buffer_size = frames;
+  meter->have_buffer_size = 1;
+}
+
+void account_dac_queue_size(rtsp_conn_info *conn, uint64_t frames) {
+  audio_player_meter *meter = &conn->player_meter;
+  if (!meter->have_dac_queue_size || frames < meter->minimum_dac_queue_size)
+    meter->minimum_dac_queue_size = frames;
+  meter->have_dac_queue_size = 1;
+  if (frames == 0 && !meter->dac_queue_was_empty)
+    meter->underruns++;
+  meter->dac_queue_was_empty = (frames == 0);
+}
+
+void account_sync_error(rtsp_conn_info *conn, int64_t sync_error_ns) {
+  conn->player_meter.sync_error_sum += sync_error_ns;
+  conn->player_meter.sync_error_count++;
+}
+
+void account_out_of_sync(rtsp_conn_info *conn, int out_of_sync) {
+  /* Several packets in a row may be dropped to get back in sync. Count that as one resync. */
+  if (out_of_sync && !conn->player_meter.was_out_of_sync)
+    conn->player_meter.resyncs++;
+  conn->player_meter.was_out_of_sync = out_of_sync;
+}
+
+void account_frames_played(rtsp_conn_info *conn, int frames_played, int correction) {
+  if (frames_played > 0) {
+    conn->player_meter.frames_played += frames_played;
+    conn->player_meter.frames_corrected += abs(correction);
+  }
+}
+
+static void report_player_meter(rtsp_conn_info *conn) {
+  audio_player_meter *meter = &conn->player_meter;
+  if (meter->frames_played && meter->have_buffer_size) {
+    /* Without delay information from the output device, these can't be known. */
+    char sync_error[32] = "n/a";
+    char dac_queue_size[32] = "n/a";
+    if (meter->sync_error_count)
+      snprintf(sync_error, sizeof(sync_error), "%.2f",
+               0.000001 * meter->sync_error_sum / meter->sync_error_count);
+    if (meter->have_dac_queue_size)
+      snprintf(dac_queue_size, sizeof(dac_queue_size), "%.1f",
+               1000.0 * meter->minimum_dac_queue_size /
+                   RATE_FROM_ENCODED_FORMAT(config.current_output_configuration));
+
+    char stats[160];
+    int length = snprintf(stats, sizeof(stats), "%s/%.1f/%s/%.1f/%" PRIu64 "/%" PRIu64, sync_error,
+                          (1000000.0 * meter->frames_corrected) / meter->frames_played,
+                          dac_queue_size, (1000.0 * meter->minimum_buffer_size) / conn->input_rate,
+                          meter->underruns, meter->resyncs);
+    if (length > 0 && (size_t)length < sizeof(stats))
+      send_ssnc_metadata('apst', stats, length, 0);
+  }
+  start_player_meter_interval(meter);
+}
+
 void report_player_counters(rtsp_conn_info *conn) {
   if (config.bitrate_stats_interval != 0.0) {
     uint64_t stats_now = get_absolute_time_in_ns();
@@ -168,7 +257,9 @@ void report_player_counters(rtsp_conn_info *conn) {
       
         if (length > 0 && (size_t)length < sizeof(stats))
           send_ssnc_metadata('arst', stats, length, 0);
-  
+
+      report_player_meter(conn);
+
       conn->last_receiver_stats = stats_now;
     }
   }
