@@ -22,10 +22,37 @@
 
 #define NQPTP_INTERFACE_NAME "/nqptp"
 
-#define NQPTP_SHM_STRUCTURES_VERSION 11
-#define NQPTP_CONTROL_PORT 9000
+// This number identifies the whole interface to NQPTP: the control connection described below
+// and the layout of the shared memory structures. It changes when either changes incompatibly.
+// Version 12 introduced the control connection and removed the UDP control port (9000).
+#define NQPTP_SHM_STRUCTURES_VERSION 12
 
-// The control port expects a UDP packet with the first character being a command letter
+// The control connection.
+// A client controls NQPTP by opening a connection to the Unix-domain socket (type SOCK_STREAM)
+// with the pathname below. The connection has a lifetime, so each side finds out when the other
+// side has gone away, however that happens.
+//
+// The conversation is in lines of text, each ending in a newline and no more than 512 bytes long
+// including the newline.
+// The client starts with
+//   HELLO <protocol version> <shared memory interface name>
+// where the protocol version is NQPTP_CONTROL_PROTOCOL_VERSION.
+// NQPTP creates the named shared memory interface, so it exists when the reply arrives, and replies
+//   OK <protocol version> smi<shared memory interface version>
+// or, if the name can not be used or the connection can not be accepted,
+//   ERR <reason>
+// and closes the connection. A name that is already owned by a live connection is refused.
+// Following an OK, the client sends the commands described below, one to a line, without the
+// name. NQPTP does not reply to them.
+// The client owns the named interface for as long as the connection lasts. When the connection
+// is closed by either side, NQPTP removes the interface and forgets everything about the client.
+// A connection that does not complete the HELLO within a few seconds is closed.
+#define NQPTP_CONTROL_SOCKET_DIRECTORY "/var/run/nqptp"
+#define NQPTP_CONTROL_SOCKET_PATH NQPTP_CONTROL_SOCKET_DIRECTORY "/control"
+#define NQPTP_CONTROL_PROTOCOL_VERSION 1
+#define NQPTP_CONTROL_LINE_MAX 512
+
+// The control connection expects a command with the first character being a command letter
 // and the rest being any arguments, the whole not to exceed 4096 characters.
 // The "T" command,  must followed by nothing or by
 // a space and a space-delimited list of IPv4 or IPv6 numbers.
