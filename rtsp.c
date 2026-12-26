@@ -1502,9 +1502,15 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
     }
 
     pthread_mutex_lock(&conn->flush_mutex);
+#ifdef CONFIG_METADATA
+    int flush_stopped_play = 0;
+#endif
 
     if (flushFromValid == 0) {
       // an immediate flush is requested
+#ifdef CONFIG_METADATA
+      flush_stopped_play = (conn->ap2_play_enabled != 0);
+#endif
       conn->ap2_immediate_flush_requested = 1;
       conn->ap2_immediate_flush_until_sequence_number = flushUntilSeq & 0x7fffff;
       conn->ap2_immediate_flush_until_rtp_timestamp = flushUntilTS;
@@ -1550,6 +1556,12 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message 
     }
 
     pthread_mutex_unlock(&conn->flush_mutex);
+#ifdef CONFIG_METADATA
+    // An immediate flush stops play until the next SETRATEANCHORI. At the end of a queue, the
+    // source may send it without a SETRATEANCHORI pause first, so signal the pause here.
+    if (flush_stopped_play)
+      send_ssnc_metadata('paus', NULL, 0, 1); // contains cancellation points
+#endif
     plist_free(messagePlist);
   }
 
