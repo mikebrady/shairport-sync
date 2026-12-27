@@ -425,15 +425,17 @@ void ptp_send_control_message_string(const char *msg) {
     return;
   int old_state;
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state);
-  debug(2, "Send control message to NQPTP: \"%s\"", msg);
+  debug(1, "Send control message to NQPTP: \"%s\"", msg);
 
-  // NQPTP uses only the first address in a "T" message, so a long one is cut down to it.
+  // A "T" message that is too long is cut down to its first address,
+  // which is preceded by the clock identity, if there is one.
   char line[NQPTP_CONTROL_LINE_MAX];
   int line_length = snprintf(line, sizeof(line), "%s\n", msg);
-  if ((msg[0] == 'T') && (strlen(msg) >= sizeof(line) - 1)) {
-    const char *second_space = (msg[1] == ' ') ? strchr(msg + 2, ' ') : NULL;
-    if (second_space != NULL)
-      line_length = snprintf(line, sizeof(line), "%.*s\n", (int)(second_space - msg), msg);
+  if ((msg[0] == 'T') && (strlen(msg) >= sizeof(line) - 1) && (msg[1] == ' ')) {
+    const char *end_of_clock_id = strchr(msg + 2, ' ');
+    const char *end_of_first_address = (end_of_clock_id != NULL) ? strchr(end_of_clock_id + 1, ' ') : NULL;
+    if (end_of_first_address != NULL)
+      line_length = snprintf(line, sizeof(line), "%.*s\n", (int)(end_of_first_address - msg), msg);
   }
   int sent_or_not_wanted = 0;
   if ((line_length > 0) && ((size_t)line_length < sizeof(line)) && (strchr(msg, '\n') == NULL)) {

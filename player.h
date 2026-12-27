@@ -460,6 +460,12 @@ typedef struct {
   plist_t sessionPlist;
   char *airplay_gid; // UUID in the Bonjour advertisement -- if NULL, the group UUID is the same as
                      // the pi UUID
+  char *timing_peer_addresses; // the sender's own addresses from its SETUP, as a string of
+                               // space-separated numeric addresses, or NULL
+  uint64_t timing_peer_clock_id; // the sender's clock identity, from its SETUP
+  int timing_peer_clock_id_known; // non-zero if timing_peer_clock_id has been set
+  int ptp_clock_requested; // non-zero when NQPTP has been told where the timing comes from
+  int setpeersx_received;  // non-zero when the sender has sent a SETPEERSX message
   airplay_t airplay_type; // are we using AirPlay 1 or AirPlay 2 protocol on this connection?
   airplay_stream_t airplay_stream_type; // is it realtime audio or buffered audio...
   timing_t timing_type;                 // are we using NTP or PTP on this connection?

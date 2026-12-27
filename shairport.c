@@ -2009,6 +2009,9 @@ int parse_options(int argc, char **argv) {
   // This is undocumented, but is set on the APX.
   config.airplay_features |= (uint64_t)1 << 22 ;
   // config.airplay_features |= (uint64_t)1 << 26; // HasUnifiedAdvertiserInfo
+  
+  // This enables the reception of SETPEERSX messages.
+  // config.airplay_features |= (uint64_t)1 << 52;
 
   // debug(1, "Features: 0x%" PRIx64 ", unmask: 0x%" PRIx64 ", mask: 0x%" PRIx64 ".",
   // config.airplay_features, unmask, mask);

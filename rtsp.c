@@ -673,12 +673,141 @@ ssize_t read_from_rtsp_connection(rtsp_conn_info *conn, void *buf, size_t count)
 }
 
 #ifdef CONFIG_AIRPLAY_2
-void set_client_as_ptp_clock(rtsp_conn_info *conn) {
-  char timing_list_message[4096] = "";
-  strncat(timing_list_message, "T ", sizeof(timing_list_message) - 1 - strlen(timing_list_message));
-  strncat(timing_list_message, (const char *)&conn->client_ip_string,
-          sizeof(timing_list_message) - 1 - strlen(timing_list_message));
+// Add a numeric IPv4 or IPv6 address to a list of space-separated addresses, in its standard
+// text form, which is how NQPTP will see it. It is not added if it is invalid or already there.
+// Returns 0 if it was added or was already there, 1 if it is not a valid address and -1 if there
+// is no room for it.
+int add_address_to_list(char *list, size_t list_size, const char *address_text) {
+  int response = 1;
+  unsigned char binary[sizeof(struct in6_addr)];
+  char canonical[INET6_ADDRSTRLEN];
+  int family = (strchr(address_text, ':') != NULL) ? AF_INET6 : AF_INET;
+  if ((inet_pton(family, address_text, binary) == 1) &&
+      (inet_ntop(family, binary, canonical, sizeof(canonical)) != NULL)) {
+    response = 0;
+    char padded_list[list_size + 2];
+    char padded_address[INET6_ADDRSTRLEN + 3];
+    snprintf(padded_list, sizeof(padded_list), " %s ", list);
+    snprintf(padded_address, sizeof(padded_address), " %s ", canonical);
+    if (strstr(padded_list, padded_address) == NULL) {
+      size_t used = strlen(list);
+      if (used + 1 + strlen(canonical) + 1 <= list_size)
+        snprintf(list + used, list_size - used, "%s%s", used == 0 ? "" : " ", canonical);
+      else
+        response = -1;
+    }
+  }
+  return response;
+}
+
+// Add the valid, numeric addresses in a plist array of strings to a list of addresses.
+// Returns -1 if the list became full and 0 otherwise.
+int append_addresses_from_plist(rtsp_conn_info *conn, char *list, size_t list_size,
+                                plist_t addresses) {
+  int response = 0;
+  if ((addresses != NULL) && (plist_get_node_type(addresses) == PLIST_ARRAY)) {
+    uint32_t address_count = plist_array_get_size(addresses);
+    uint32_t address_index;
+    for (address_index = 0; (address_index < address_count) && (response == 0); address_index++) {
+      plist_t item = plist_array_get_item(addresses, address_index);
+      char *address_text = NULL;
+      if ((item != NULL) && (plist_get_node_type(item) == PLIST_STRING))
+        plist_get_string_val(item, &address_text);
+      if (address_text != NULL) {
+        int result = add_address_to_list(list, list_size, address_text);
+        if (result == 1)
+          debug_conn(1, conn, "Ignoring an invalid timing peer address.");
+        else if (result == -1) {
+          debug_conn(1, conn, "Too many timing peer addresses. Ignoring some.");
+          response = -1;
+        }
+        free(address_text);
+      }
+    }
+  }
+  return response;
+}
+
+// Make a string of space-separated, valid, numeric addresses from a plist array of strings.
+// Returns NULL if there are none.
+char *address_list_from_plist(rtsp_conn_info *conn, plist_t addresses) {
+  char address_list[NQPTP_CONTROL_LINE_MAX / 2] = "";
+  append_addresses_from_plist(conn, address_list, sizeof(address_list), addresses);
+  return (address_list[0] != '\0') ? strdup(address_list) : NULL;
+}
+
+// Get a clock identity, a 64-bit integer that may be signed, from a plist item.
+// Returns 1 if it is one and 0 if it is not.
+int clock_id_from_plist(plist_t item, uint64_t *clock_id) {
+  int response = 0;
+  if ((item != NULL) && (plist_get_node_type(item) == PLIST_INT)) {
+    uint64_t value = 0;
+    plist_get_uint_val(item, &value);
+    *clock_id = value;
+    response = 1;
+  }
+  return response;
+}
+
+// Tell NQPTP where the timing is coming from, as "T <clock id> <addresses>".
+// The clock id is that of the sender's clock, or "-" if it is not known.
+// The first address is that of the RTSP connection.
+// The others, if any, are the sender's other addresses.
+void send_timing_peer_list(rtsp_conn_info *conn) {
+  char timing_list_message[NQPTP_CONTROL_LINE_MAX];
+  if (conn->timing_peer_clock_id_known != 0)
+    snprintf(timing_list_message, sizeof(timing_list_message), "T %016" PRIx64 " %s",
+             conn->timing_peer_clock_id, conn->client_ip_string);
+  else
+    snprintf(timing_list_message, sizeof(timing_list_message), "T - %s", conn->client_ip_string);
+  char *list = (conn->timing_peer_addresses != NULL) ? strdup(conn->timing_peer_addresses) : NULL;
+  if (list != NULL) {
+    char *remaining = list;
+    char *address;
+    int message_is_full = 0;
+    while ((message_is_full == 0) && ((address = strsep(&remaining, " ")) != NULL)) {
+      // the connection's address is already first
+      if ((address[0] != '\0') && (strcmp(address, conn->client_ip_string) != 0)) {
+        size_t used = strlen(timing_list_message);
+        if (used + 1 + strlen(address) + 1 > sizeof(timing_list_message))
+          message_is_full = 1; // no room for any more
+        else
+          snprintf(timing_list_message + used, sizeof(timing_list_message) - used, " %s", address);
+      }
+    }
+    free(list);
+  }
   ptp_send_control_message_string(timing_list_message);
+}
+
+// Use a new list of the sender's addresses. If NQPTP has been told already, and this is still the
+// connection in charge, the new list is sent to it at once. This takes over the memory that
+// new_addresses points to, which may be NULL if there is nothing to use.
+void update_timing_peer_addresses(rtsp_conn_info *conn, char *new_addresses) {
+  if (new_addresses != NULL) {
+    if ((conn->timing_peer_addresses == NULL) ||
+        (strcmp(conn->timing_peer_addresses, new_addresses) != 0)) {
+      debug_conn(1, conn, "The sender's addresses are \"%s\".", new_addresses);
+      free(conn->timing_peer_addresses);
+      conn->timing_peer_addresses = new_addresses;
+      if (conn->ptp_clock_requested != 0) {
+        pthread_rwlock_rdlock(&principal_conn_lock);
+        int has_play_lock = (principal_conn == conn);
+        pthread_rwlock_unlock(&principal_conn_lock);
+        if (has_play_lock != 0)
+          send_timing_peer_list(conn);
+      }
+    } else {
+      free(new_addresses); // it is the same as the list already in use
+    }
+  }
+}
+
+// A "T" on its own comes first. It makes NQPTP forget everything about any earlier session.
+void set_client_as_ptp_clock(rtsp_conn_info *conn) {
+  ptp_send_control_message_string("T");
+  send_timing_peer_list(conn);
+  conn->ptp_clock_requested = 1;
 }
 #endif
 
@@ -2313,45 +2442,63 @@ void handle_post(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
 }
 
 void handle_setpeers(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug_conn(2, conn, "SETPEERS %s Content-Length %d", req->path, req->contentlength);
-  debug_log_rtsp_message(3, "SETPEERS request", req);
-  /*
-    char timing_list_message[4096];
-    timing_list_message[0] = 'T';
-    timing_list_message[1] = 0;
-
-    // ensure the client itself is first -- it's okay if it's duplicated later
-    strncat(timing_list_message, " ", sizeof(timing_list_message) - 1 -
-    strlen(timing_list_message)); strncat(timing_list_message, (const char
-    *)&conn->client_ip_string, sizeof(timing_list_message) - 1 - strlen(timing_list_message));
-
-    plist_t addresses_array = NULL;
-    plist_from_memory(req->content, req->contentlength, &addresses_array);
-    uint32_t items = plist_array_get_size(addresses_array);
-    if (items) {
-      uint32_t item;
-      for (item = 0; item < items; item++) {
-        plist_t n = plist_array_get_item(addresses_array, item);
-        char *ip_address = NULL;
-        plist_get_string_val(n, &ip_address);
-        // debug(1,ip_address);
-        strncat(timing_list_message, " ",
-                sizeof(timing_list_message) - 1 - strlen(timing_list_message));
-        strncat(timing_list_message, ip_address,
-                sizeof(timing_list_message) - 1 - strlen(timing_list_message));
-        if (ip_address != NULL)
-          free(ip_address);
-      }
-      ptp_send_control_message_string(timing_list_message);
-    }
-    plist_free(addresses_array);
-  */
-  // set_client_as_ptp_clock(conn);
+  debug_conn(4, conn, "SETPEERS %s Content-Length %d", req->path, req->contentlength);
+  debug_log_rtsp_message(1, "SETPEERS request", req);
+  // This is a plain list of the addresses of all the devices in the group, with nothing to say
+  // which of them are the sender's, so it is a second choice to SETPEERSX. It is used only if the
+  // sender's clock identity is known, because NQPTP then ignores messages from any of the
+  // addresses that carry a different one, and only if the sender is not sending SETPEERSX.
+  if ((conn->timing_peer_clock_id_known != 0) && (conn->setpeersx_received == 0)) {
+    plist_t addresses = plist_from_rtsp_content(req);
+    update_timing_peer_addresses(conn, address_list_from_plist(conn, addresses));
+    if (addresses != NULL)
+      plist_free(addresses);
+  }
   resp->respcode = 200;
 }
 void handle_setpeersx(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
-  debug_conn(2, conn, "SETPEERSX %s Content-Length %d", req->path, req->contentlength);
-  debug_log_rtsp_message(2, "SETPEERS Xrequest", req);
+  debug_conn(4, conn, "SETPEERSX %s Content-Length %d", req->path, req->contentlength);
+  debug_log_rtsp_message(1, "SETPEERSX request", req);
+  conn->setpeersx_received = 1;
+  // This is a list of the peers, each with its own clock identity and addresses. The addresses
+  // of all the peers are used, with those of the sender, picked out using the clock identity it
+  // gave in its SETUP, first. NQPTP accepts timing messages from the addresses of other peers
+  // only if they come from the sender's clock or from its grandmaster.
+  if (conn->timing_peer_clock_id_known != 0) {
+    plist_t peers = plist_from_rtsp_content(req);
+    char address_list[NQPTP_CONTROL_LINE_MAX / 2] = "";
+    int found = 0;
+    if ((peers != NULL) && (plist_get_node_type(peers) == PLIST_ARRAY)) {
+      uint32_t peer_count = plist_array_get_size(peers);
+      uint32_t peer_index;
+      uint32_t sender_index = 0;
+      int list_is_full = 0;
+      for (peer_index = 0; (found == 0) && (peer_index < peer_count); peer_index++) {
+        plist_t peer = plist_array_get_item(peers, peer_index);
+        uint64_t peer_clock_id = 0;
+        if ((peer != NULL) && (plist_get_node_type(peer) == PLIST_DICT) &&
+            (clock_id_from_plist(plist_dict_get_item(peer, "ClockID"), &peer_clock_id) != 0) &&
+            (peer_clock_id == conn->timing_peer_clock_id)) {
+          found = 1;
+          sender_index = peer_index;
+          list_is_full = (append_addresses_from_plist(conn, address_list, sizeof(address_list),
+                                                      plist_dict_get_item(peer, "Addresses")) != 0);
+        }
+      }
+      for (peer_index = 0; (peer_index < peer_count) && (list_is_full == 0); peer_index++) {
+        plist_t peer = plist_array_get_item(peers, peer_index);
+        if (((found == 0) || (peer_index != sender_index)) && (peer != NULL) &&
+            (plist_get_node_type(peer) == PLIST_DICT))
+          list_is_full = (append_addresses_from_plist(conn, address_list, sizeof(address_list),
+                                                      plist_dict_get_item(peer, "Addresses")) != 0);
+      }
+    }
+    if (found == 0)
+      debug_conn(1, conn, "SETPEERSX: no entry for the sender's clock id.");
+    if (peers != NULL)
+      plist_free(peers);
+    update_timing_peer_addresses(conn, (address_list[0] != '\0') ? strdup(address_list) : NULL);
+  }
   resp->respcode = 200;
 }
 #endif
@@ -2687,7 +2834,30 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
             } else {
               debug_conn(3, conn, "No groupUUID in SETUP");
             }
-  
+
+            // Get the sender's clock identity and its own addresses, which it may use to send
+            // timing from. Only well-formed numeric addresses are kept.
+            if (conn->timing_peer_addresses != NULL) {
+              free(conn->timing_peer_addresses);
+              conn->timing_peer_addresses = NULL;
+            }
+            conn->timing_peer_clock_id_known = 0;
+            plist_t timing_peer_info_in = plist_dict_get_item(messagePlist, "timingPeerInfo");
+            if ((timing_peer_info_in != NULL) &&
+                (plist_get_node_type(timing_peer_info_in) == PLIST_DICT)) {
+              conn->timing_peer_clock_id_known =
+                  clock_id_from_plist(plist_dict_get_item(timing_peer_info_in, "ClockID"),
+                                      &conn->timing_peer_clock_id);
+              if (conn->timing_peer_clock_id_known != 0)
+                debug_conn(2, conn, "SETUP: the sender's clock id is %016" PRIx64 ".",
+                           conn->timing_peer_clock_id);
+              conn->timing_peer_addresses = address_list_from_plist(
+                  conn, plist_dict_get_item(timing_peer_info_in, "Addresses"));
+              if (conn->timing_peer_addresses != NULL)
+                debug_conn(2, conn, "SETUP: the sender's addresses are \"%s\".",
+                           conn->timing_peer_addresses);
+            }
+
             // See if the group contains a group leader
             plist_t groupContainsGroupLeader =
                 plist_dict_get_item(messagePlist, "groupContainsGroupLeader");
@@ -4431,6 +4601,10 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
     if (conn->airplay_gid) {
       free(conn->airplay_gid);
       conn->airplay_gid = NULL;
+    }
+    if (conn->timing_peer_addresses) {
+      free(conn->timing_peer_addresses);
+      conn->timing_peer_addresses = NULL;
     }
 #endif
 

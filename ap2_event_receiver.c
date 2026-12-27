@@ -195,6 +195,10 @@ void ap2_event_receiver_cleanup_handler(void *arg) {
     free(conn->airplay_gid);
     conn->airplay_gid = NULL;
   }
+  if (conn->timing_peer_addresses != NULL) {
+    free(conn->timing_peer_addresses);
+    conn->timing_peer_addresses = NULL;
+  }
   conn->groupContainsGroupLeader = 0;
   if (conn->dacp_active_remote != NULL) {
     free(conn->dacp_active_remote);

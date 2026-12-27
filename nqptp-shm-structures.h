@@ -32,7 +32,7 @@
 // with the pathname below. The connection has a lifetime, so each side finds out when the other
 // side has gone away, however that happens.
 //
-// The conversation is in lines of text, each ending in a newline and no more than 512 bytes long
+// The conversation is in lines of text, each ending in a newline and no more than 4096 bytes long
 // including the newline.
 // The client starts with
 //   HELLO <protocol version> <shared memory interface name>
@@ -50,17 +50,27 @@
 #define NQPTP_CONTROL_SOCKET_DIRECTORY "/var/run/nqptp"
 #define NQPTP_CONTROL_SOCKET_PATH NQPTP_CONTROL_SOCKET_DIRECTORY "/control"
 #define NQPTP_CONTROL_PROTOCOL_VERSION 1
-#define NQPTP_CONTROL_LINE_MAX 512
+#define NQPTP_CONTROL_LINE_MAX 4096
 
 // The control connection expects a command with the first character being a command letter
 // and the rest being any arguments, the whole not to exceed 4096 characters.
-// The "T" command,  must followed by nothing or by
-// a space and a space-delimited list of IPv4 or IPv6 numbers.
-// The IPs, if provided, will become the new list of timing peers, replacing any
-// previous list. The first IP number is the clock that NQPTP will listen to.
-// The remaining IP address are the addresses of all the timing peers. The timing peers
-// are not used in this version of NQPTP.
-// If no timing list is provided, the existing timing list is deleted.
+// The "T" command must be followed by nothing or by
+// a space and a space-delimited list of IPv4 or IPv6 numbers, which may be preceded by the
+// identity of the clock, as 16 hexadecimal digits, or by "-" if it is not known:
+//   T [<clock id> | -] <ip> [<ip> ...]
+// The IPs, if provided, become the new list of timing peers, replacing the previous list.
+// The first IP number is the clock that NQPTP will listen to. It should be the address that the
+// source device is actually sending from, as far as the client can tell.
+// The remaining IP addresses are the other addresses of the same device, and possibly of the
+// other devices. They are not used for timing in this version of NQPTP, but NQPTP notes whether a
+// Follow_Up arrives from them.
+// The IPs may include those of other devices. A PTP message from one of the other addresses is
+// accepted if the clock identity in its header is the given clock id or is that of the grandmaster
+// named in the Announce messages from the first address, and is otherwise ignored.
+// Messages from the first address are always accepted.
+// Information held about an address that is in both the old list and the new list is kept.
+// Information held about an address that is not in the new list is deleted.
+// If no timing list is provided, everything is deleted.
 // The "B" command is a message that the client -- which generates the clock --
 // is about to start playing.
 // NQPTP uses it to determine that the clock is active and will not sleep.
