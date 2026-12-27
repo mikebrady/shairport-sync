@@ -696,6 +696,7 @@ size_t get_ssrc_block_length(ssrc_t ssrc);
 
 const char *get_category_string(airplay_stream_c cat);
 
+ssrc_t audioFormat_to_SSRC(uint64_t audioFormat);
 int ssrc_is_recognised(ssrc_t ssrc);
 int ssrc_is_aac(ssrc_t ssrc); // used to decide if a mute might be needed (AAC only)
 void prepare_decoding_chain(rtsp_conn_info *conn, ssrc_t ssrc); // also sets up timing stuff
