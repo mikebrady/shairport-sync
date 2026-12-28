@@ -606,7 +606,8 @@ void *dacp_monitor_thread_code(__attribute__((unused)) void *na) {
     // debug(1, "DACP Scan Result is %d.", result);
 
     if (result == 490) { // 490 means no port was specified
-      if (strlen(dacp_server.dacp_id) != 0) {
+      // Only during a session: this repeats the search as long as there's no port.
+      if ((strlen(dacp_server.dacp_id) != 0) && (dacp_server.players_connection_thread_index != 0)) {
         // debug(1,"mdns_dacp_monitor_set_id");
         mdns_dacp_monitor_set_id(dacp_server.dacp_id);
       }
