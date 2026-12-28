@@ -1,7 +1,7 @@
 Version 5.9.1-dev-8-g3472ae4a
 ==
 **Enhancement**
-* Treat non-empty audio blocks with SSRC of 0 as having the audio encoding specified by the SETUP's audioFormat field. This for compatibility with older AirPlay 2 sources that don't seem to use the SSRC field of RTP packets to denote their contents.
+* Improve compatibility with older AirPlay 2: Treat non-empty RTP packets whose SSRC value is 0 as having the audio encoding specified by the SETUP's audioFormat field. This provides  compatibility with older AirPlay 2 sources that don't seem to use the SSRC field to denote their contents. Later AirPlay 2 sources use the SSRC field to encode the format of audio in the packet.
 
 Version 5.9.1-dev-6-g74e78ec6
 ==
