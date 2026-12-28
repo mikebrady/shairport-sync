@@ -51,6 +51,12 @@ shairport-sync.xcodeproj
 # separate build directories
 build
 
+# Patch files
+/*.patch
+
+# Log files
+/*.log
+
 # vscode
 .vscode
 
