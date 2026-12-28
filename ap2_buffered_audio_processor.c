@@ -292,10 +292,21 @@ void *rtp_buffered_audio_processor(void *arg) {
   
             previous_timestamp = timestamp;
             timestamp = nctohl(&packet[4]);
-  
+              
             if (payload_ssrc != SSRC_NONE) // ignore intervening SSRC blocks
               previous_ssrc = payload_ssrc;
             payload_ssrc = nctohl(&packet[8]);
+
+            // Here, check to see if it could possibly be audio with an SSRC of 0.
+            // We'll only deal with it if it's not zero bytes of payload
+            // to avoid (?) false formatting changes.
+            
+            // if nread is exactly 36 bytes, it means there is no payload
+            if ((payload_ssrc == SSRC_NONE) && (nread != 36)) {
+              // use the audio format set in the SETUP.
+              payload_ssrc = audioFormat_to_SSRC(conn->audio_format);            
+              debug(3, "SSRC_NONE packet of size %zu received, set to %s", nread, get_ssrc_name(payload_ssrc));
+            }
             
             if ((payload_ssrc != previous_ssrc) && (payload_ssrc != SSRC_NONE)) {
 #ifdef CONFIG_METADATA

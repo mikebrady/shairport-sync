@@ -435,6 +435,28 @@ void clear_software_resampler(rtsp_conn_info *conn) {
 
 #endif
 
+// The audioFormat in a buffered audio SETUP is a bit field with a single bit set, and the number of
+// that bit is the most significant byte of the SSRC in the RTP packets that carry the audio.
+// Returns SSRC_NONE if the audioFormat is not one of the known ones.
+ssrc_t audioFormat_to_SSRC(uint64_t audioFormat) {
+  static const struct {
+    uint64_t audioFormat;
+    ssrc_t ssrc;
+  } known_formats[] = {
+      {(uint64_t)1 << 18, ALAC_44100_S16_2},   {(uint64_t)1 << 21, ALAC_48000_S24_2},
+      {(uint64_t)1 << 22, AAC_44100_F24_2},    {(uint64_t)1 << 23, AAC_48000_F24_2},
+      {(uint64_t)1 << 39, AAC_48000_F24_5P1},  {(uint64_t)1 << 40, AAC_48000_F24_7P1},
+  };
+  ssrc_t response = SSRC_NONE;
+  size_t index = 0;
+  while ((response == SSRC_NONE) && (index < sizeof(known_formats) / sizeof(known_formats[0]))) {
+    if (known_formats[index].audioFormat == audioFormat)
+      response = known_formats[index].ssrc;
+    index++;
+  }
+  return response;
+}
+
 int ssrc_is_recognised(ssrc_t ssrc) {
   int response = 0;
   switch (ssrc) {
