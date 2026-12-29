@@ -16,6 +16,7 @@ Shairport SyNC itself).
 | `abrt` | Audio bitrate report. Payload is `"bytes/samples/rate"`; sent on each report and on reset (as `0/0/0`). |
 | `acre` | Active-Remote token for source remote control. |
 | `aend` | Exit Active State. |
+| `apst` | Audio player statistics. Payload is `"sync_error/corrections/dac_queue/input_buffer/underruns/resyncs"`, sent with `arst`. |
 | `arst` | Audio receiver statistics. Payload is `"missing/too_late/retries"`, sent about once per second. |
 | `cdid` | Client advertised Device ID. |
 | `clip` | IP address of the client (audio sender). |

@@ -78,6 +78,8 @@
 //              frames/sample rate, for AAC and ALAC. A reset is "0/0/0".
 //    'arst' -- audio receiver statistics: missing blocks/too-late blocks/resend
 //              requests, as cumulative receiver-session totals.
+//    'apst' -- audio player statistics: average sync error (ms)/corrections (ppm)/minimum DAC
+//              queue (ms)/minimum input buffer (ms)/total underruns/total resyncs.
 //    'PICT' -- the payload is a picture, either a JPEG or a PNG. Check the
 //    first few bytes to see
 //    which.

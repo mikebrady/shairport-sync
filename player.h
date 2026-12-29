@@ -363,6 +363,7 @@ typedef struct {
   uint64_t input_bitrate_generation;
   uint32_t input_bitrate_ssrc;
   uint64_t last_receiver_stats; // time when starts were last sent
+  audio_player_meter player_meter;
 #endif
 
   int decoder_in_use;

@@ -14,3 +14,17 @@ typedef struct {
     int valid;
   } packets[AUDIO_BITRATE_HISTORY_SIZE];
 } audio_bitrate_meter;
+
+/* Used only by the player thread. The totals are for the play session. Everything else is for the
+ * present reporting interval. */
+typedef struct {
+  int64_t sync_error_sum; // nanoseconds
+  uint64_t sync_error_count;
+  uint64_t frames_played, frames_corrected;
+  uint64_t minimum_dac_queue_size; // frames at the output rate
+  uint64_t minimum_buffer_size;    // frames at the input rate
+  int have_dac_queue_size, have_buffer_size;
+  uint64_t underruns, resyncs; // totals
+  int dac_queue_was_empty, was_out_of_sync;
+  uint64_t generation; // the input_bitrate_generation of the present interval
+} audio_player_meter;
