@@ -425,7 +425,7 @@ void ptp_send_control_message_string(const char *msg) {
     return;
   int old_state;
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state);
-  debug(1, "Send control message to NQPTP: \"%s\"", msg);
+  debug(4, "Send control message to NQPTP: \"%s\"", msg);
 
   // A "T" message that is too long is cut down to its first address,
   // which is preceded by the clock identity, if there is one.

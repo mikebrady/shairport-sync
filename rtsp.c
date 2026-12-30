@@ -2443,7 +2443,7 @@ void handle_post(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
 
 void handle_setpeers(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   debug_conn(4, conn, "SETPEERS %s Content-Length %d", req->path, req->contentlength);
-  debug_log_rtsp_message(1, "SETPEERS request", req);
+  debug_log_rtsp_message(4, "SETPEERS request", req);
   // This is a plain list of the addresses of all the devices in the group, with nothing to say
   // which of them are the sender's, so it is a second choice to SETPEERSX. It is used only if the
   // sender's clock identity is known, because NQPTP then ignores messages from any of the
@@ -2458,7 +2458,7 @@ void handle_setpeers(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp
 }
 void handle_setpeersx(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
   debug_conn(4, conn, "SETPEERSX %s Content-Length %d", req->path, req->contentlength);
-  debug_log_rtsp_message(1, "SETPEERSX request", req);
+  debug_log_rtsp_message(4, "SETPEERSX request", req);
   conn->setpeersx_received = 1;
   // This is a list of the peers, each with its own clock identity and addresses. The addresses
   // of all the peers are used, with those of the sender, picked out using the clock identity it
