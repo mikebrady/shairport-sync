@@ -787,7 +787,7 @@ void update_timing_peer_addresses(rtsp_conn_info *conn, char *new_addresses) {
   if (new_addresses != NULL) {
     if ((conn->timing_peer_addresses == NULL) ||
         (strcmp(conn->timing_peer_addresses, new_addresses) != 0)) {
-      debug_conn(1, conn, "The sender's addresses are \"%s\".", new_addresses);
+      debug_conn(3, conn, "The sender's addresses (main one first) are: \"%s\".", new_addresses);
       free(conn->timing_peer_addresses);
       conn->timing_peer_addresses = new_addresses;
       if (conn->ptp_clock_requested != 0) {
